@@ -1,5 +1,12 @@
 fn main() -> cosmic::iced::Result {
-    env_logger::init();
+    // On non-COSMIC sessions there is no cosmic-config DBus daemon, so its
+    // watcher retries spam errors forever; silence that module by default
+    // (RUST_LOG still overrides everything).
+    env_logger::Builder::from_env(
+        env_logger::Env::default()
+            .default_filter_or("warn,cosmic_config::dbus=off"),
+    )
+    .init();
 
     // `--article <id>` — opened by the panel applet when "open links in
     // app" is enabled. Forwarded to a running instance over DBus.
