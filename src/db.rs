@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::category;
 use crate::models::{Article, CatalogFeed, NewArticle, Subscription};
 use crate::normalize;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Location of the shared SQLite database.
 #[must_use]
@@ -106,7 +107,46 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at DESC);
             ",
         )?;
+        self.migrate_category_columns()?;
         self.set_meta_i64("schema_version", SCHEMA_VERSION)?;
+        Ok(())
+    }
+
+    /// Schema v2: normalized `region`/`topic` columns on `catalog_feeds`,
+    /// derived from the raw `category` string. Uses the column's presence
+    /// (not just the version marker) so a partial earlier migration can't
+    /// leave the table half-altered.
+    fn migrate_category_columns(&self) -> Result<()> {
+        let has_region: bool = self.conn.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('catalog_feeds') WHERE name = 'region'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_region {
+            return Ok(());
+        }
+        self.conn.execute_batch(
+            "ALTER TABLE catalog_feeds ADD COLUMN region TEXT;
+             ALTER TABLE catalog_feeds ADD COLUMN topic TEXT;
+             CREATE INDEX idx_catalog_region ON catalog_feeds(region);
+             CREATE INDEX idx_catalog_topic ON catalog_feeds(topic);",
+        )?;
+
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut sel = tx.prepare("SELECT id, category FROM catalog_feeds")?;
+            let mut upd =
+                tx.prepare("UPDATE catalog_feeds SET region = ?, topic = ? WHERE id = ?")?;
+            let rows = sel.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, category) = row?;
+                let (region, topic) = category::split(&category);
+                upd.execute(params![region, topic, id])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -148,9 +188,10 @@ impl Database {
         let Some(normalized) = normalize::normalize_url(&feed.url) else {
             return Ok(());
         };
+        let (region, topic) = category::split(&feed.category);
         self.conn.execute(
-            "INSERT INTO catalog_feeds(url, normalized_url, title, category, source, site_url, description)
-             VALUES(?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO catalog_feeds(url, normalized_url, title, category, region, topic, source, site_url, description)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(normalized_url) DO UPDATE SET
                 source = CASE
                     WHEN instr(catalog_feeds.source, excluded.source) = 0
@@ -160,12 +201,16 @@ impl Database {
                 title = CASE WHEN catalog_feeds.title = '' THEN excluded.title ELSE catalog_feeds.title END,
                 site_url = COALESCE(catalog_feeds.site_url, excluded.site_url),
                 description = COALESCE(catalog_feeds.description, excluded.description),
-                category = CASE WHEN catalog_feeds.category = '' THEN excluded.category ELSE catalog_feeds.category END",
+                category = CASE WHEN catalog_feeds.category = '' THEN excluded.category ELSE catalog_feeds.category END,
+                region = CASE WHEN catalog_feeds.category = '' THEN excluded.region ELSE catalog_feeds.region END,
+                topic = CASE WHEN catalog_feeds.category = '' THEN excluded.topic ELSE catalog_feeds.topic END",
             params![
                 feed.url,
                 normalized,
                 feed.title,
                 feed.category,
+                region,
+                topic,
                 feed.source,
                 feed.site_url,
                 feed.description
@@ -181,9 +226,10 @@ impl Database {
             let Some(normalized) = normalize::normalize_url(&feed.url) else {
                 continue;
             };
+            let (region, topic) = category::split(&feed.category);
             tx.execute(
-                "INSERT INTO catalog_feeds(url, normalized_url, title, category, source, site_url, description)
-                 VALUES(?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO catalog_feeds(url, normalized_url, title, category, region, topic, source, site_url, description)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(normalized_url) DO UPDATE SET
                     source = CASE
                         WHEN instr(catalog_feeds.source, excluded.source) = 0
@@ -192,12 +238,17 @@ impl Database {
                     END,
                     title = CASE WHEN catalog_feeds.title = '' THEN excluded.title ELSE catalog_feeds.title END,
                     site_url = COALESCE(catalog_feeds.site_url, excluded.site_url),
-                    description = COALESCE(catalog_feeds.description, excluded.description)",
+                    description = COALESCE(catalog_feeds.description, excluded.description),
+                    category = CASE WHEN catalog_feeds.category = '' THEN excluded.category ELSE catalog_feeds.category END,
+                    region = CASE WHEN catalog_feeds.category = '' THEN excluded.region ELSE catalog_feeds.region END,
+                    topic = CASE WHEN catalog_feeds.category = '' THEN excluded.topic ELSE catalog_feeds.topic END",
                 params![
                     feed.url,
                     normalized,
                     feed.title,
                     feed.category,
+                    region,
+                    topic,
                     feed.source,
                     feed.site_url,
                     feed.description
@@ -209,22 +260,37 @@ impl Database {
         Ok(count)
     }
 
-    /// Distinct catalog categories with feed counts, sorted by count desc.
-    pub fn catalog_categories(&self) -> Result<Vec<(String, i64)>> {
+    /// Distinct regions (countries etc.) with feed counts, alphabetical.
+    pub fn catalog_regions(&self) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT category, COUNT(*) FROM catalog_feeds
-             WHERE category != '' GROUP BY category ORDER BY COUNT(*) DESC",
+            "SELECT region, COUNT(*) FROM catalog_feeds
+             WHERE region IS NOT NULL GROUP BY region ORDER BY region COLLATE NOCASE",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Catalog feeds matching an optional search term and category.
+    /// Distinct topics with feed counts, optionally scoped to one region.
+    /// Ordered by frequency so common topics surface first.
+    pub fn catalog_topics(&self, region: Option<&str>) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT topic, COUNT(*) FROM catalog_feeds
+             WHERE topic IS NOT NULL AND (? IS NULL OR region = ?)
+             GROUP BY topic ORDER BY COUNT(*) DESC",
+        )?;
+        let rows = stmt.query_map(params![region, region], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Catalog feeds matching an optional search term, region, and topic.
     /// `subscribed` is computed against the subscriptions table.
     pub fn catalog_feeds(
         &self,
         search: &str,
-        category: Option<&str>,
+        region: Option<&str>,
+        topic: Option<&str>,
         limit: i64,
         offset: i64,
     ) -> Result<Vec<CatalogFeed>> {
@@ -236,12 +302,23 @@ impl Database {
                            WHERE s.normalized_url = c.normalized_url) AS subscribed
              FROM catalog_feeds c
              WHERE (? = '' OR lower(c.title) LIKE ? OR lower(c.url) LIKE ?)
-               AND (? IS NULL OR c.category = ?)
+               AND (? IS NULL OR c.region = ?)
+               AND (? IS NULL OR c.topic = ?)
              ORDER BY c.title COLLATE NOCASE
              LIMIT ? OFFSET ?",
         )?;
         let rows = stmt.query_map(
-            params![search.to_lowercase(), pattern, pattern, category, category, limit, offset],
+            params![
+                search.to_lowercase(),
+                pattern,
+                pattern,
+                region,
+                region,
+                topic,
+                topic,
+                limit,
+                offset
+            ],
             map_catalog_feed,
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -509,7 +586,7 @@ mod tests {
         db.upsert_catalog_feed(&feed("https://example.com/feed/", "B", "src2"))
             .unwrap();
         assert_eq!(db.catalog_count().unwrap(), 1);
-        let feeds = db.catalog_feeds("", None, 10, 0).unwrap();
+        let feeds = db.catalog_feeds("", None, None, 10, 0).unwrap();
         assert_eq!(feeds[0].source, "src1,src2");
         assert_eq!(feeds[0].title, "A");
     }
@@ -523,10 +600,10 @@ mod tests {
             .subscribe(None, "https://example.com/feed", "A", None, None)
             .unwrap();
         assert!(id > 0);
-        let feeds = db.catalog_feeds("", None, 10, 0).unwrap();
+        let feeds = db.catalog_feeds("", None, None, 10, 0).unwrap();
         assert!(feeds[0].subscribed);
         db.unsubscribe("https://example.com/feed").unwrap();
-        let feeds = db.catalog_feeds("", None, 10, 0).unwrap();
+        let feeds = db.catalog_feeds("", None, None, 10, 0).unwrap();
         assert!(!feeds[0].subscribed);
     }
 
@@ -560,8 +637,77 @@ mod tests {
             .unwrap();
         db.upsert_catalog_feed(&feed("https://python.org/feed", "Python Blog", "src"))
             .unwrap();
-        assert_eq!(db.catalog_feeds("rust", None, 10, 0).unwrap().len(), 1);
-        assert_eq!(db.catalog_feeds("", Some("Tech"), 10, 0).unwrap().len(), 2);
-        assert_eq!(db.catalog_feeds("", Some("News"), 10, 0).unwrap().len(), 0);
+        assert_eq!(db.catalog_feeds("rust", None, None, 10, 0).unwrap().len(), 1);
+        assert_eq!(
+            db.catalog_feeds("", None, Some("Tech"), 10, 0).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            db.catalog_feeds("", None, Some("News"), 10, 0).unwrap().len(),
+            0
+        );
+    }
+
+    #[test]
+    fn region_and_topic_filters() {
+        let db = test_db();
+        for (url, category) in [
+            ("https://us-news.example/feed", "United States / Local News"),
+            ("https://us-tech.example/feed", "United States / Science & Technology"),
+            ("https://br-bundle.example/feed", "countries/Brazil"),
+            ("https://topic.example/feed", "recommended/Tech"),
+        ] {
+            let mut f = feed(url, "Feed", "src");
+            f.category = category.into();
+            db.upsert_catalog_feed(&f).unwrap();
+        }
+
+        let regions = db.catalog_regions().unwrap();
+        assert_eq!(
+            regions,
+            vec![
+                ("Brazil".to_string(), 1),
+                ("United States".to_string(), 2)
+            ]
+        );
+
+        let us_topics = db.catalog_topics(Some("United States")).unwrap();
+        assert_eq!(us_topics.len(), 2);
+        let all_topics = db.catalog_topics(None).unwrap();
+        assert_eq!(all_topics.len(), 3);
+
+        // Region filter covers both "X / Y" and "countries/X" rows.
+        assert_eq!(
+            db.catalog_feeds("", Some("United States"), None, 10, 0)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            db.catalog_feeds("", Some("Brazil"), None, 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        // Topic filter hits "recommended/Tech" (region-less) and is
+        // independent of region selection.
+        assert_eq!(
+            db.catalog_feeds("", None, Some("Tech"), 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.catalog_feeds("", Some("United States"), Some("Local News"), 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.catalog_feeds("", Some("Brazil"), Some("Local News"), 10, 0)
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }

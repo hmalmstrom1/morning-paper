@@ -4,6 +4,7 @@ pub mod app;
 pub mod applet;
 pub mod i18n;
 pub mod catalog;
+pub mod category;
 pub mod config;
 pub mod db;
 pub mod fetch;

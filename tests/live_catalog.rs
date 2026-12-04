@@ -37,7 +37,7 @@ async fn fetches_real_feed() {
     // Sync first so we have a real catalog feed URL.
     let _ = catalog::sync(&path).await;
     let db = Database::open_at(&path).unwrap();
-    let feeds = db.catalog_feeds("", None, 1, 0).unwrap();
+    let feeds = db.catalog_feeds("", None, None, 1, 0).unwrap();
     let url = feeds.first().expect("catalog empty").url.clone();
 
     let client = reqwest::Client::new();

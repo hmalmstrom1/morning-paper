@@ -17,9 +17,21 @@ impl App {
             .on_input(Message::SearchChanged)
             .width(Length::Fixed(320.0));
 
-        let mut category_names: Vec<String> = Vec::with_capacity(self.categories.len() + 1);
-        category_names.push(format!("All categories ({})", self.catalog_total));
-        for (name, count) in &self.categories {
+        let mut region_names: Vec<String> = Vec::with_capacity(self.regions.len() + 1);
+        region_names.push("All regions".into());
+        for (name, count) in &self.regions {
+            region_names.push(format!("{name} ({count})"));
+        }
+        let region = dropdown(
+            region_names,
+            Some(self.region_index),
+            Message::RegionChanged,
+        )
+        .width(Length::Fixed(240.0));
+
+        let mut category_names: Vec<String> = Vec::with_capacity(self.topics.len() + 1);
+        category_names.push("All categories".into());
+        for (name, count) in &self.topics {
             category_names.push(format!("{name} ({count})"));
         }
         let category = dropdown(
@@ -27,15 +39,16 @@ impl App {
             Some(self.category_index),
             Message::CategoryChanged,
         )
-        .width(Length::Fixed(300.0));
+        .width(Length::Fixed(240.0));
 
         let mut sync_button = button::text("Syncing…");
         if !self.catalog_syncing {
             sync_button = button::text("Re-sync catalog").on_press(Message::SyncCatalog);
         }
 
-        let toolbar = widget::row::with_capacity(4)
+        let toolbar = widget::row::with_capacity(5)
             .push(search)
+            .push(region)
             .push(category)
             .push(widget::space::horizontal())
             .push(sync_button)

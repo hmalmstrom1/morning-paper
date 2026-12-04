@@ -28,7 +28,9 @@ use crate::{APP_ID, catalog, refresh};
 #[derive(Clone, Debug)]
 pub struct CatalogPage {
     pub feeds: Vec<Arc<CatalogFeed>>,
-    pub categories: Vec<(String, i64)>,
+    pub regions: Vec<(String, i64)>,
+    /// Topics scoped to the currently selected region.
+    pub topics: Vec<(String, i64)>,
     pub total: i64,
 }
 
@@ -47,6 +49,7 @@ pub enum Message {
     NavSelect(nav_bar::Id),
     // Discover page
     SearchChanged(String),
+    RegionChanged(usize),
     CategoryChanged(usize),
     CatalogLoaded(std::result::Result<CatalogPage, String>),
     SyncCatalog,
@@ -91,8 +94,11 @@ pub struct App {
 
     // discover
     search: String,
+    region_index: usize,
+    regions: Vec<(String, i64)>,
+    /// Topic filter index into `topics` (0 = all topics).
     category_index: usize,
-    categories: Vec<(String, i64)>,
+    topics: Vec<(String, i64)>,
     catalog: Vec<Arc<CatalogFeed>>,
     catalog_total: i64,
     catalog_syncing: bool,
@@ -113,34 +119,48 @@ pub struct App {
 }
 
 impl App {
-    /// The category filter currently applied (index 0 = all categories).
-    fn selected_category(&self) -> Option<&str> {
+    /// The region filter currently applied (index 0 = all regions).
+    fn selected_region(&self) -> Option<&str> {
+        if self.region_index == 0 {
+            None
+        } else {
+            self.regions
+                .get(self.region_index - 1)
+                .map(|(r, _)| r.as_str())
+        }
+    }
+
+    /// The topic filter currently applied (index 0 = all topics).
+    fn selected_topic(&self) -> Option<&str> {
         if self.category_index == 0 {
             None
         } else {
-            self.categories
+            self.topics
                 .get(self.category_index - 1)
-                .map(|(c, _)| c.as_str())
+                .map(|(t, _)| t.as_str())
         }
     }
 
     fn reload_catalog(&self) -> Task<Message> {
         let path = self.db_path.clone();
         let search = self.search.clone();
-        let category = self.selected_category().map(str::to_string);
+        let region = self.selected_region().map(str::to_string);
+        let topic = self.selected_topic().map(str::to_string);
         cosmic::task::future(async move {
             let result = tokio::task::spawn_blocking(move || -> anyhow::Result<CatalogPage> {
                 let db = Database::open_at(&path)?;
                 let feeds = db
-                    .catalog_feeds(&search, category.as_deref(), 200, 0)?
+                    .catalog_feeds(&search, region.as_deref(), topic.as_deref(), 200, 0)?
                     .into_iter()
                     .map(Arc::new)
                     .collect();
-                let categories = db.catalog_categories()?;
+                let regions = db.catalog_regions()?;
+                let topics = db.catalog_topics(region.as_deref())?;
                 let total = db.catalog_count()?;
                 Ok(CatalogPage {
                     feeds,
-                    categories,
+                    regions,
+                    topics,
                     total,
                 })
             })
@@ -244,8 +264,10 @@ impl cosmic::Application for App {
             config,
             db_path,
             search: String::new(),
+            region_index: 0,
+            regions: Vec::new(),
             category_index: 0,
-            categories: Vec::new(),
+            topics: Vec::new(),
             catalog: Vec::new(),
             catalog_total: 0,
             catalog_syncing: false,
@@ -317,13 +339,20 @@ impl cosmic::Application for App {
                 self.search = s;
                 return self.reload_catalog();
             }
+            Message::RegionChanged(i) => {
+                self.region_index = i;
+                // The topic list is scoped to the region — reset it.
+                self.category_index = 0;
+                return self.reload_catalog();
+            }
             Message::CategoryChanged(i) => {
                 self.category_index = i;
                 return self.reload_catalog();
             }
             Message::CatalogLoaded(Ok(page)) => {
                 self.catalog = page.feeds;
-                self.categories = page.categories;
+                self.regions = page.regions;
+                self.topics = page.topics;
                 self.catalog_total = page.total;
                 self.catalog_error = None;
             }
