@@ -69,6 +69,7 @@ pub enum ReadingMode {
     #[default]
     Rich,
     Text,
+    Raw,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

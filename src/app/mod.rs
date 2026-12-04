@@ -52,6 +52,8 @@ pub struct ReaderState {
     /// Parsed markdown items for rich mode (built on demand).
     pub markdown: Vec<cosmic::widget::markdown::Item>,
     pub plain_text: String,
+    /// Unprocessed feed content for raw mode (`content_html`, else summary).
+    pub raw_source: String,
     pub mode: ReadingMode,
 }
 
@@ -889,6 +891,7 @@ impl cosmic::Application for App {
                         context_ids: std::mem::take(&mut self.pending_reader_ctx),
                         markdown,
                         plain_text,
+                        raw_source: html,
                         mode: self.settings.reading_mode,
                     });
                     return cosmic::task::batch(vec![

@@ -9,7 +9,7 @@ use super::{App, Message};
 use crate::models::{READING_THEMES, ReadingMode};
 use crate::themes;
 
-const MODE_NAMES: &[&str] = &["Rich", "Text"];
+const MODE_NAMES: &[&str] = &["Rich", "Text", "Raw"];
 
 impl App {
     #[allow(clippy::too_many_lines)] // view fns grow with widget count
@@ -25,6 +25,7 @@ impl App {
         let mode_idx = match reader.mode {
             ReadingMode::Rich => 0,
             ReadingMode::Text => 1,
+            ReadingMode::Raw => 2,
         };
 
         let theme_names: Vec<String> = READING_THEMES.iter().map(ToString::to_string).collect();
@@ -40,10 +41,10 @@ impl App {
                 MODE_NAMES,
                 Some(mode_idx),
                 |i| {
-                    Message::SetReadingMode(if i == 0 {
-                        ReadingMode::Rich
-                    } else {
-                        ReadingMode::Text
+                    Message::SetReadingMode(match i {
+                        1 => ReadingMode::Text,
+                        2 => ReadingMode::Raw,
+                        _ => ReadingMode::Rich,
                     })
                 },
             ))
@@ -99,6 +100,13 @@ impl App {
         let body: Element<'_, Message> = match reader.mode {
             ReadingMode::Text => widget::scrollable(
                 text::body(reader.plain_text.clone()).class(palette.text),
+            )
+            .id(self.reader_scroll_id.clone())
+            .into(),
+            ReadingMode::Raw => widget::scrollable(
+                text::body(reader.raw_source.clone())
+                    .font(cosmic::font::mono())
+                    .class(palette.text),
             )
             .id(self.reader_scroll_id.clone())
             .into(),

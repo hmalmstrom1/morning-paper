@@ -37,16 +37,17 @@ impl App {
             .add(settings::item(
                 "Default reading mode",
                 widget::dropdown(
-                    ["Rich", "Text"].as_slice(),
+                    ["Rich", "Text", "Raw"].as_slice(),
                     Some(match self.settings.reading_mode {
                         ReadingMode::Rich => 0,
                         ReadingMode::Text => 1,
+                        ReadingMode::Raw => 2,
                     }),
                     |i| {
-                        Message::SetReadingMode(if i == 0 {
-                            ReadingMode::Rich
-                        } else {
-                            ReadingMode::Text
+                        Message::SetReadingMode(match i {
+                            1 => ReadingMode::Text,
+                            2 => ReadingMode::Raw,
+                            _ => ReadingMode::Rich,
                         })
                     },
                 ),
