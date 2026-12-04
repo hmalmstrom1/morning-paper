@@ -78,6 +78,7 @@ install-kde-applet:
     kpackagetool6 --type Plasma/Applet --install resources/kde/com.github.heathm.MorningPaper || \
         kpackagetool6 --type Plasma/Applet --upgrade resources/kde/com.github.heathm.MorningPaper
     @echo "Add via right-click desktop/panel → Add or Manage Widgets → 'Morning Paper'"
+    @echo "If the widget was already added, restart the shell to reload it: systemctl --user restart plasma-plasmashell"
 
 # Installs the GNOME Shell extension (user-local)
 install-gnome-extension:

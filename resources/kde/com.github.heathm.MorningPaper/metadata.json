@@ -7,7 +7,7 @@
         "Icon": "feed-subscribe",
         "Version": "0.1.0",
         "License": "MPL-2.0",
-        "Category": "Internet",
+        "Category": "Online Services",
         "EnabledByDefault": true
     },
     "X-Plasma-API-Minimum-Version": "6.0"

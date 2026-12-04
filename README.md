@@ -117,6 +117,10 @@ Then right-click a panel or the desktop → "Add or Manage Widgets" →
 "Morning Paper". The widget shows a feed icon with an unread badge;
 clicking opens the headline popup.
 
+If the widget was already added when you upgrade the package, plasmashell
+keeps the old QML component cached — restart it to pick up changes:
+`systemctl --user restart plasma-plasmashell`.
+
 **GNOME Shell**:
 
 ```bash
