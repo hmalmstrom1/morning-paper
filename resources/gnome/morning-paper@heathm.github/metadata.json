@@ -1,0 +1,7 @@
+{
+    "uuid": "morning-paper@heathm.github",
+    "name": "Morning Paper",
+    "description": "RSS unread count and headlines from Morning Paper",
+    "shell-version": ["45", "46", "47", "48", "49"],
+    "version": 1
+}

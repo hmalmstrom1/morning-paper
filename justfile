@@ -15,6 +15,7 @@ cargo-target-dir := env('CARGO_TARGET_DIR', 'target')
 appdata-dst := base-dir / 'share' / 'appdata' / appdata
 bin-dst := base-dir / 'bin' / name
 applet-bin-dst := base-dir / 'bin' / applet_name
+status-bin-dst := base-dir / 'bin' / 'morning-paper-status'
 desktop-dst := base-dir / 'share' / 'applications' / desktop
 applet-desktop-dst := base-dir / 'share' / 'applications' / applet_desktop
 icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / appid + '.svg'
@@ -62,6 +63,7 @@ run-applet *args:
 install:
     install -Dm0755 {{ cargo-target-dir / 'release' / name }} {{bin-dst}}
     install -Dm0755 {{ cargo-target-dir / 'release' / applet_name }} {{applet-bin-dst}}
+    install -Dm0755 {{ cargo-target-dir / 'release' / 'morning-paper-status' }} {{status-bin-dst}}
     install -Dm0644 resources/{{desktop}} {{desktop-dst}}
     install -Dm0644 resources/{{applet_desktop}} {{applet-desktop-dst}}
     install -Dm0644 resources/{{appdata}} {{appdata-dst}}
@@ -69,7 +71,20 @@ install:
 
 # Uninstalls installed files
 uninstall:
-    rm {{bin-dst}} {{applet-bin-dst}} {{desktop-dst}} {{applet-desktop-dst}} {{appdata-dst}} {{icon-dst}}
+    rm {{bin-dst}} {{applet-bin-dst}} {{status-bin-dst}} {{desktop-dst}} {{applet-desktop-dst}} {{appdata-dst}} {{icon-dst}}
+
+# Installs the KDE Plasma 6 widget (user-local; requires `morning-paper-status` on PATH)
+install-kde-applet:
+    kpackagetool6 --type Plasma/Applet --install resources/kde/com.github.heathm.MorningPaper || \
+        kpackagetool6 --type Plasma/Applet --upgrade resources/kde/com.github.heathm.MorningPaper
+    @echo "Add via right-click desktop/panel → Add or Manage Widgets → 'Morning Paper'"
+
+# Installs the GNOME Shell extension (user-local)
+install-gnome-extension:
+    mkdir -p ~/.local/share/gnome-shell/extensions
+    rm -rf ~/.local/share/gnome-shell/extensions/morning-paper@heathm.github
+    cp -r resources/gnome/morning-paper@heathm.github ~/.local/share/gnome-shell/extensions/
+    @echo "Restart the shell (log out/in), then: gnome-extensions enable morning-paper@heathm.github"
 
 # Vendor dependencies locally
 vendor:

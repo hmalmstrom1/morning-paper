@@ -21,8 +21,18 @@ database.
 - `src/themes.rs` — reader-pane palettes (Light/Dark/Sepia/Newspaper/Book/
   Slate/System/Custom); `unreadable_literal` allowed for `0xRRGGBB` constants
 - `src/app/` — app pages: `discover`, `feeds`, `reader`, `settings`
-- `src/applet/` — panel applet: badge, popup (`app_popup` surface action),
-  refresh tick, `notify-rust` notifications
+- `src/applet/` — COSMIC panel applet: badge, popup (`app_popup` surface
+  action), refresh tick — UI only; backend lives in `src/status.rs`
+- `src/status.rs` — shared applet backend (`StatusData`, `load_status`,
+  `mark_all_read`, `refresh`, `open_article` honoring
+  `open_applet_links_in_app`, `notify_new`) used by the COSMIC applet and
+  the `morning-paper-status` CLI
+- `src/bin/morning-paper-status.rs` — CLI backend for DE-native frontends
+  (JSON status out, actions in); consumed by:
+- `resources/kde/` — Plasma 6 plasmoid (QML + `plasma5support` executable
+  DataSource); install via `just install-kde-applet` (kpackagetool6)
+- `resources/gnome/` — GNOME Shell extension (GJS, shell 45+); install via
+  `just install-gnome-extension`
 
 ## Commands
 

@@ -12,23 +12,17 @@ use cosmic::widget::{self, button, container, text};
 use cosmic::{Element, executor};
 
 use crate::config::Settings;
-use crate::db::{self, Database};
-use crate::models::Article;
+use crate::db;
 use crate::refresh::{self, RefreshOutcome};
+use crate::status::{self, StatusData};
 use crate::{APPLET_ID, APP_ID};
 
 const POPUP_MAX_ARTICLES: usize = 12;
 
-#[derive(Debug, Default, Clone)]
-pub struct AppletData {
-    pub unread: i64,
-    pub latest: Vec<Article>,
-}
-
 pub struct Applet {
     core: Core,
     popup: Option<Id>,
-    data: AppletData,
+    data: StatusData,
     refreshing: bool,
     settings: Settings,
 }
@@ -41,7 +35,7 @@ pub enum Message {
     RefreshTick(cosmic::iced::time::Instant),
     RefreshNow,
     RefreshDone(std::result::Result<RefreshOutcome, String>),
-    DataLoaded(AppletData),
+    DataLoaded(StatusData),
     MarkAllRead,
     OpenArticle(i64, String),
     OpenApp,
@@ -66,7 +60,7 @@ impl cosmic::Application for Applet {
         let applet = Applet {
             core,
             popup: None,
-            data: AppletData::default(),
+            data: StatusData::default(),
             refreshing: false,
             settings: Settings::load().0,
         };
@@ -133,7 +127,7 @@ impl cosmic::Application for Applet {
                 if let Ok(outcome) = &result
                     && outcome.new_articles > 0
                 {
-                    notify(outcome);
+                    status::notify_new(outcome);
                 }
                 return cosmic::task::future(async { load_data() })
                     .map(|d| cosmic::Action::App(Message::DataLoaded(d)));
@@ -142,26 +136,15 @@ impl cosmic::Application for Applet {
                 self.data = data;
             }
             Message::MarkAllRead => {
-                if let Ok(db) = Database::open() {
-                    let _ = db.mark_all_read(None);
-                }
+                let _ = status::mark_all_read();
                 return cosmic::task::future(async { load_data() })
                     .map(|d| cosmic::Action::App(Message::DataLoaded(d)));
             }
             Message::OpenArticle(id, url) => {
-                if self.settings.open_applet_links_in_app {
-                    // Single-instance: forwards `--article` to the running
-                    // app (or spawns it) which opens the reader.
-                    let _ = std::process::Command::new("morning-paper")
-                        .arg("--article")
-                        .arg(id.to_string())
-                        .spawn();
-                } else if !url.is_empty() {
-                    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-                }
+                status::open_article(id, &url);
             }
             Message::OpenApp => {
-                let _ = std::process::Command::new("morning-paper").spawn();
+                status::open_app();
             }
             Message::ConfigUpdated(update) => {
                 // Subscription interval adapts on next Subscription rebuild;
@@ -290,38 +273,6 @@ impl Applet {
     }
 }
 
-fn load_data() -> AppletData {
-    match Database::open() {
-        Ok(db) => AppletData {
-            unread: db.unread_count().unwrap_or_default(),
-            latest: db
-                .latest_unread(i64::try_from(POPUP_MAX_ARTICLES).unwrap_or(i64::MAX))
-                .unwrap_or_default(),
-        },
-        Err(_) => AppletData::default(),
-    }
-}
-
-/// Send a desktop notification for newly fetched articles, unless the user
-/// opted out in settings.
-fn notify(outcome: &RefreshOutcome) {
-    let enabled = crate::config::get::<bool>("notifications_enabled").unwrap_or(true);
-    if !enabled {
-        return;
-    }
-    let body = if outcome.new_titles.len() <= 3 {
-        outcome.new_titles.join("\n")
-    } else {
-        format!(
-            "{}\n…and {} more",
-            outcome.new_titles[..3].join("\n"),
-            outcome.new_articles - 3
-        )
-    };
-    let _ = notify_rust::Notification::new()
-        .appname("Morning Paper")
-        .summary(&format!("{} new articles", outcome.new_articles))
-        .body(&body)
-        .icon("feed-symbolic")
-        .show();
+fn load_data() -> StatusData {
+    status::load_status(i64::try_from(POPUP_MAX_ARTICLES).unwrap_or(i64::MAX))
 }

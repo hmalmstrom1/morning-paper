@@ -12,6 +12,7 @@ pub mod keybinds;
 pub mod models;
 pub mod normalize;
 pub mod refresh;
+pub mod status;
 pub mod themes;
 
 pub const APP_ID: &str = "com.github.heathm.MorningPaper";

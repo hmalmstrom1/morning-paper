@@ -33,8 +33,25 @@ share a library crate and a single SQLite database.
 | Piece | Path | Role |
 |---|---|---|
 | App | `src/main.rs`, `src/app/` | Reader application (`morning-paper`): Discover, My Feeds, Pins, and Settings pages, plus the article reader |
-| Applet | `src/bin/morning-paper-applet.rs`, `src/applet/` | Panel applet (`morning-paper-applet`): badge, popup, periodic refresh, notifications |
-| Library | `src/lib.rs` and core modules | Shared by both binaries: `db` (rusqlite, WAL, migrations), `catalog` (crawlers), `fetch` (conditional GET + feed-rs), `refresh`, `config`, `models`, `normalize`, `themes`, `keybinds` |
+| COSMIC applet | `src/bin/morning-paper-applet.rs`, `src/applet/` | Panel applet (`morning-paper-applet`): badge, popup, periodic refresh, notifications |
+| Status CLI | `src/bin/morning-paper-status.rs` | Machine-facing backend (`morning-paper-status`) for DE-native frontends — prints status as JSON, refreshes, marks read, opens articles |
+| KDE plasmoid | `resources/kde/` | Plasma 6 widget (QML): panel icon + unread badge, headline popup |
+| GNOME extension | `resources/gnome/` | GNOME Shell extension (GJS): panel indicator + headline menu |
+| Library | `src/lib.rs` and core modules | Shared by all frontends: `db` (rusqlite, WAL, migrations), `catalog` (crawlers), `fetch` (conditional GET + feed-rs), `refresh`, `status` (applet backend), `config`, `models`, `normalize`, `themes`, `keybinds` |
+
+### `morning-paper-status` interface
+
+DE-native frontends can't run Rust directly, so they poll this helper:
+
+```
+morning-paper-status json           # {"unread":N,"latest":[{id,title,feed_title,url}]}
+morning-paper-status unread         # bare count
+morning-paper-status interval       # auto-refresh period in seconds
+morning-paper-status refresh        # fetch feeds now, print JSON outcome
+morning-paper-status mark-all-read
+morning-paper-status open <id>      # app or browser, per the in-app setting
+morning-paper-status open-app
+```
 
 Both binaries read the same database at
 `~/.local/share/morning-paper/morning-paper.db` and the same cosmic-config
@@ -59,9 +76,13 @@ SQLite is bundled.
   is used for single-instance activation (`morning-paper --article <id>`
   forwards to a running window) and config watching. `xdg-open` is used to
   open links in a browser.
-- **Applet**: requires a COSMIC session — it is a `cosmic-panel` applet
-  (layer-shell surface anchored by the panel). Notifications go over the
-  standard freedesktop notification bus via `notify-rust`.
+- **COSMIC applet**: requires a COSMIC session — it is a `cosmic-panel`
+  applet (layer-shell surface anchored by the panel). Notifications go over
+  the standard freedesktop notification bus via `notify-rust`.
+- **KDE plasmoid**: Plasma 6 with `plasma5support` (the executable data
+  engine — installed by default on Plasma 6 desktops) and
+  `morning-paper-status` on `PATH`.
+- **GNOME extension**: GNOME Shell 45+ and `morning-paper-status` on `PATH`.
 
 ## Install from source
 
@@ -80,12 +101,32 @@ This installs both binaries, the app/applet `.desktop` files, AppStream
 metadata, and the icon. Uninstall with the matching `just uninstall`
 invocation.
 
-### Enabling the applet
+### Enabling the applets
 
-Under COSMIC: Settings → Panel → Applets → enable "Morning Paper".
+**COSMIC**: Settings → Panel → Applets → enable "Morning Paper". (The applet
+`.desktop` file declares `X-CosmicApplet=true`; the panel discovers it from
+`share/applications`.)
 
-(The applet `.desktop` file declares `X-CosmicApplet=true`; the panel
-discovers it from `share/applications`.)
+**KDE Plasma 6**:
+
+```bash
+just install-kde-applet    # installs the plasmoid package (user-local)
+```
+
+Then right-click a panel or the desktop → "Add or Manage Widgets" →
+"Morning Paper". The widget shows a feed icon with an unread badge;
+clicking opens the headline popup.
+
+**GNOME Shell**:
+
+```bash
+just install-gnome-extension
+# log out/in to load it, then:
+gnome-extensions enable morning-paper@heathm.github
+```
+
+A feed icon + unread count appears in the top bar; the menu lists the
+latest unread headlines plus Refresh / Mark all read / Open Morning Paper.
 
 ### Running without installing
 
