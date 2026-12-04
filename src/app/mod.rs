@@ -90,6 +90,9 @@ pub struct ReaderState {
     pub raw_source: String,
     pub mode: ReadingMode,
     pub web: WebFetch,
+    /// Downloaded article images, keyed by the markdown image URL.
+    /// Populated lazily by `ImageLoaded` tasks.
+    pub images: std::collections::HashMap<String, cosmic::widget::image::Handle>,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +132,8 @@ pub enum Message {
     OpenArticle(i64),
     ArticleLoaded(Option<Article>),
     WebLoaded(Result<String, String>),
+    /// An article image finished (or failed) downloading.
+    ImageLoaded(String, Option<cosmic::widget::image::Handle>),
     /// Open a specific article via `--article`/applet activation.
     AppletOpenArticle(i64),
     BackToList,
@@ -446,6 +451,35 @@ impl App {
             Some(id) => cosmic::task::message(Message::OpenArticle(*id)),
             None => cosmic::task::none(),
         }
+    }
+
+    /// Spawn download tasks for every image referenced by the reader's
+    /// markdown — the rich-mode body plus the web-mode extraction when
+    /// ready. Images already fetched are skipped.
+    fn article_image_tasks(&self) -> Vec<Task<Message>> {
+        let Some(r) = &self.reader else {
+            return Vec::new();
+        };
+        let mut urls = collect_image_urls(&r.markdown);
+        if let WebFetch::Ready(items) = &r.web {
+            urls.extend(collect_image_urls(items));
+        }
+        urls.retain(|u| !r.images.contains_key(u));
+        urls.sort();
+        urls.dedup();
+        let base = r.article.url.clone();
+        urls.into_iter()
+            .filter_map(|raw| {
+                resolve_image_url(&base, &raw).map(|fetch_url| (raw, fetch_url))
+            })
+            .map(|(raw, fetch_url)| {
+                cosmic::task::future(async move {
+                    let handle = fetch_image_handle(&fetch_url).await;
+                    (raw, handle)
+                })
+                .map(|(u, h)| cosmic::Action::App(Message::ImageLoaded(u, h)))
+            })
+            .collect()
     }
 
     /// Fetch + readability-extract the article's webpage for Web mode.
@@ -1038,12 +1072,15 @@ impl cosmic::Application for App {
                         raw_source: html,
                         mode: self.settings.reading_mode,
                         web: WebFetch::NotStarted,
+                        images: std::collections::HashMap::new(),
                     });
-                    return cosmic::task::batch(vec![
+                    let mut tasks = vec![
                         self.reload_articles(),
                         self.reload_subscriptions(),
                         self.ensure_web_fetch(),
-                    ]);
+                    ];
+                    tasks.extend(self.article_image_tasks());
+                    return cosmic::task::batch(tasks);
                 }
             }
             Message::WebLoaded(res) => {
@@ -1054,6 +1091,12 @@ impl cosmic::Application for App {
                         ),
                         Err(e) => WebFetch::Failed(e),
                     };
+                    return cosmic::task::batch(self.article_image_tasks());
+                }
+            }
+            Message::ImageLoaded(url, handle) => {
+                if let (Some(r), Some(h)) = (&mut self.reader, handle) {
+                    r.images.insert(url, h);
                 }
             }
             Message::AppletOpenArticle(id) => {
@@ -1195,3 +1238,85 @@ impl cosmic::Application for App {
     }
 }
 
+/// Collect the raw `src` of every image in markdown items (recursing into
+/// quoted blocks).
+fn collect_image_urls(
+    items: &[cosmic::widget::markdown::Item],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            cosmic::widget::markdown::Item::Image { url, .. } => {
+                out.push(url.clone());
+            }
+            cosmic::widget::markdown::Item::Quote(inner) => {
+                out.extend(collect_image_urls(inner));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Resolve an image `src` against the article URL; relative `src`s become
+/// absolute, `http(s)` stays, anything else is dropped.
+fn resolve_image_url(base: &str, img: &str) -> Option<String> {
+    if img.starts_with("http://") || img.starts_with("https://") {
+        return Some(img.to_string());
+    }
+    let abs = url::Url::parse(base).ok()?.join(img).ok()?.to_string();
+    abs.starts_with("http").then_some(abs)
+}
+
+/// Download an image and build a widget handle for it.
+async fn fetch_image_handle(
+    url: &str,
+) -> Option<cosmic::widget::image::Handle> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .ok()?;
+    let bytes = fetch::fetch_image(&client, url).await.ok()?;
+    Some(cosmic::widget::image::Handle::from_bytes(bytes))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{collect_image_urls, resolve_image_url};
+
+    #[test]
+    fn resolve_image_url_cases() {
+        let base = "https://example.com/blog/post/1";
+        // Absolute stays.
+        assert_eq!(
+            resolve_image_url(base, "https://cdn.example.com/a.png")
+                .as_deref(),
+            Some("https://cdn.example.com/a.png")
+        );
+        // Root-relative and relative resolve against the article URL.
+        assert_eq!(
+            resolve_image_url(base, "/img/a.png").as_deref(),
+            Some("https://example.com/img/a.png")
+        );
+        assert_eq!(
+            resolve_image_url(base, "a.png").as_deref(),
+            Some("https://example.com/blog/post/a.png")
+        );
+        // data: URIs and empty bases are dropped.
+        assert!(resolve_image_url(base, "data:image/png;base64,AAA=").is_none());
+        assert!(resolve_image_url("", "/img/a.png").is_none());
+    }
+
+    #[test]
+    fn collect_image_urls_finds_images() {
+        let items = cosmic::widget::markdown::parse(
+            "Text\n\n![alt](https://x/a.png)\n\n> ![in quote](https://x/b.png)\n\nMore",
+        )
+        .collect::<Vec<_>>();
+        let urls = collect_image_urls(&items);
+        assert!(urls.contains(&"https://x/a.png".to_string()));
+        assert!(urls.contains(&"https://x/b.png".to_string()));
+    }
+}

@@ -112,13 +112,19 @@ impl App {
             )
             .id(self.reader_scroll_id.clone())
             .into(),
-            ReadingMode::Rich => {
-                md_element(&reader.markdown, self.reader_scroll_id.clone(), palette)
-            }
+            ReadingMode::Rich => md_element(
+                &reader.markdown,
+                self.reader_scroll_id.clone(),
+                palette,
+                &reader.images,
+            ),
             ReadingMode::Web => match &reader.web {
-                WebFetch::Ready(items) => {
-                    md_element(items, self.reader_scroll_id.clone(), palette)
-                }
+                WebFetch::Ready(items) => md_element(
+                    items,
+                    self.reader_scroll_id.clone(),
+                    palette,
+                    &reader.images,
+                ),
                 WebFetch::Failed(err) => container(
                     widget::column::with_capacity(2)
                         .push(
@@ -177,6 +183,7 @@ fn md_element<'a>(
     items: &'a [markdown::Item],
     scroll_id: cosmic::iced::core::widget::Id,
     palette: themes::ReadingPalette,
+    images: &'a std::collections::HashMap<String, cosmic::widget::image::Handle>,
 ) -> Element<'a, Message> {
     let style = markdown::Style {
         font: iced::Font::DEFAULT,
@@ -191,9 +198,46 @@ fn md_element<'a>(
         link_color: palette.accent,
     };
     let settings = markdown::Settings::with_text_size(17.0, style);
-    // markdown::view emits Uri (String) messages for links.
-    let view: Element<'a, String> = markdown::view(items, settings);
+    // markdown::view_with emits Uri (String) messages for links.
+    let view: iced::Element<'a, String, cosmic::Theme, cosmic::Renderer> =
+        markdown::view_with(items, settings, &MdViewer { images });
     widget::scrollable(view.map(Message::OpenInBrowser))
         .id(scroll_id)
         .into()
+}
+
+/// Renders markdown images from downloaded handles; falls back to iced's
+/// alt-text box while an image downloads.
+struct MdViewer<'a> {
+    images: &'a std::collections::HashMap<String, cosmic::widget::image::Handle>,
+}
+
+impl<'a> markdown::Viewer<'a, String, cosmic::Theme, cosmic::Renderer>
+    for MdViewer<'a>
+{
+    fn on_link_click(url: markdown::Uri) -> String {
+        url
+    }
+
+    fn image(
+        &self,
+        settings: markdown::Settings,
+        url: &'a markdown::Uri,
+        _title: &'a str,
+        alt: &markdown::Text,
+    ) -> iced::Element<'a, String, cosmic::Theme, cosmic::Renderer> {
+        if let Some(handle) = self.images.get(url.as_str()) {
+            return widget::image(handle.clone())
+                .width(Length::Fill)
+                .content_fit(iced::ContentFit::ScaleDown)
+                .into();
+        }
+        container(
+            iced::widget::rich_text(alt.spans(settings.style))
+                .on_link_click(Self::on_link_click),
+        )
+        .padding(settings.spacing.0)
+        .class(<cosmic::Theme as markdown::Catalog>::code_block())
+        .into()
+    }
 }

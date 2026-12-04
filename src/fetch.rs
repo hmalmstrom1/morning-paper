@@ -82,6 +82,46 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str) -> Result<String> {
     Ok(resp.text().await?)
 }
 
+/// Fetch an article image: `image/*` content types only, capped at 15 MiB.
+pub async fn fetch_image(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<Vec<u8>> {
+    const MAX_BYTES: u64 = 15 * 1024 * 1024;
+    let resp = client
+        .get(url)
+        .header(header::USER_AGENT, "morning-paper/0.1")
+        .header(header::ACCEPT, "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8")
+        .send()
+        .await
+        .context("image request failed")?
+        .error_for_status()
+        .context("image request error")?;
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_BYTES)
+    {
+        anyhow::bail!("image too large");
+    }
+    let content_type = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    // Some servers omit/!genericize the type; only reject explicit non-images.
+    if !content_type.is_empty()
+        && !content_type.starts_with("image/")
+        && content_type != "application/octet-stream"
+    {
+        anyhow::bail!("not an image: {content_type}");
+    }
+    let bytes = resp.bytes().await?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BYTES {
+        anyhow::bail!("image too large");
+    }
+    Ok(bytes.to_vec())
+}
+
 /// Extract the readable article body from page HTML as markdown, using the
 /// readabilityrs port of Mozilla's Readability (with its own markdown
 /// standardization pass enabled).
@@ -188,6 +228,35 @@ mod tests {
         assert_eq!(a.url, "https://example.com/one");
         assert_eq!(a.title, "Post One");
         assert!(a.published_at.is_some());
+    }
+
+    /// Live-network check of the web-mode image pipeline: fetch a real
+    /// article page, extract markdown, resolve its image URLs, download
+    /// one. Run with `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore = "requires network access"]
+    async fn live_web_image_fetch() {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+            .unwrap();
+        let page_url = "https://www.penny-arcade.com/news/post/2026/11/23/overpower-sponsored-stream-at-2pm-pst";
+        let html = fetch_page(&client, page_url).await.unwrap();
+        let md = extract_article_markdown(&html, page_url).unwrap();
+        let items: Vec<cosmic::widget::markdown::Item> =
+            cosmic::widget::markdown::parse(&md).collect();
+        let mut urls = Vec::new();
+        for item in &items {
+            if let cosmic::widget::markdown::Item::Image { url, .. } = item {
+                urls.push(url.clone());
+            }
+        }
+        println!("image urls: {urls:?}");
+        assert_ne!(urls, [] as [std::string::String; 0]);
+        let bytes = fetch_image(&client, &urls[0]).await.unwrap();
+        assert_ne!(bytes, [] as [u8; 0]);
+        println!("fetched {} bytes", bytes.len());
     }
 
     const PAGE: &str = r#"<!DOCTYPE html><html><body>
