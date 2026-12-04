@@ -13,6 +13,7 @@ impl App {
         let spacing = cosmic::theme::spacing();
 
         let search = text_input("Search pinned articles…", &self.pin_search)
+            .id(self.pin_search_id.clone())
             .on_input(Message::PinSearchChanged)
             .width(Length::Fixed(360.0));
 

@@ -9,6 +9,7 @@ pub mod settings;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use cosmic::Application as _;
 use cosmic::app::{Core, Task};
 use cosmic::cosmic_config::{self, Config, CosmicConfigEntry};
 use cosmic::iced::Subscription;
@@ -38,6 +39,9 @@ pub struct CatalogPage {
 #[derive(Debug)]
 pub struct ReaderState {
     pub article: Article,
+    /// Article ids of the list the reader was opened from — lets
+    /// prev/next-article shortcuts keep working as the live list reloads.
+    pub context_ids: Vec<i64>,
     /// Parsed markdown items for rich mode (built on demand).
     pub markdown: Vec<cosmic::widget::markdown::Item>,
     pub plain_text: String,
@@ -68,6 +72,15 @@ pub enum Message {
     PinSearchChanged(String),
     PinnedLoaded(Vec<Article>),
     SetPinned(i64, bool),
+    // Keyboard shortcuts
+    KeyEvent {
+        key: cosmic::iced::keyboard::Key,
+        modifiers: cosmic::iced::keyboard::Modifiers,
+        physical_key: cosmic::iced::keyboard::key::Physical,
+    },
+    Shortcut(crate::keybinds::Action),
+    StartRebind(crate::keybinds::Action),
+    ResetKeybinds,
     // Reader
     OpenArticle(i64),
     ArticleLoaded(Option<Article>),
@@ -92,6 +105,7 @@ pub struct App {
     core: Core,
     nav_model: nav_bar::Model,
     nav_discover: nav_bar::Id,
+    nav_feeds: nav_bar::Id,
     nav_pins: nav_bar::Id,
     nav_settings: nav_bar::Id,
     settings: Settings,
@@ -119,8 +133,18 @@ pub struct App {
     pins: Vec<Article>,
     pin_search: String,
 
+    // keyboard
+    binds: crate::keybinds::Binds,
+    /// Action currently waiting for a key press to be bound to it.
+    capturing: Option<crate::keybinds::Action>,
+    search_input_id: cosmic::iced::core::widget::Id,
+    pin_search_id: cosmic::iced::core::widget::Id,
+
     // reader
     reader: Option<ReaderState>,
+    /// Article-list context captured when `OpenArticle` fires; moved into
+    /// `ReaderState` once the article loads.
+    pending_reader_ctx: Vec<i64>,
 
     refreshing: bool,
     refresh_status: String,
@@ -242,6 +266,102 @@ impl App {
         })
         .map(|r| cosmic::Action::App(Message::RefreshDone(r)))
     }
+
+    /// Ids of the article list the user is looking at right now — the pins
+    /// list on the Pins page, the feed article list elsewhere.
+    fn visible_article_ids(&self) -> Vec<i64> {
+        let list: &[Article] = if self.nav_model.active() == self.nav_pins {
+            &self.pins
+        } else {
+            &self.articles
+        };
+        list.iter().map(|a| a.id).collect()
+    }
+
+    /// Close the reader and refresh the list it came from.
+    fn close_reader(&mut self) -> Task<Message> {
+        self.reader = None;
+        cosmic::task::batch(vec![self.reload_articles(), self.reload_subscriptions()])
+    }
+
+    /// Step to the next/previous article in the reader's captured context.
+    fn step_article(&mut self, dir: isize) -> Task<Message> {
+        let Some(reader) = &self.reader else {
+            return cosmic::task::none();
+        };
+        let Some(pos) = reader
+            .context_ids
+            .iter()
+            .position(|id| *id == reader.article.id)
+        else {
+            return cosmic::task::none();
+        };
+        match pos
+            .checked_add_signed(dir)
+            .and_then(|n| reader.context_ids.get(n))
+        {
+            Some(id) => cosmic::task::message(Message::OpenArticle(*id)),
+            None => cosmic::task::none(),
+        }
+    }
+
+    /// Route a keyboard action through the regular message handlers.
+    fn dispatch_shortcut(&mut self, action: crate::keybinds::Action) -> Task<Message> {
+        use crate::keybinds::Action as A;
+        match action {
+            A::NavDiscover => self.on_nav_select(self.nav_discover),
+            A::NavFeeds => self.on_nav_select(self.nav_feeds),
+            A::NavPins => self.on_nav_select(self.nav_pins),
+            A::NavSettings => self.on_nav_select(self.nav_settings),
+            A::Refresh => self.update(Message::RefreshNow),
+            A::Back => {
+                if self.reader.is_some() {
+                    self.close_reader()
+                } else {
+                    cosmic::task::none()
+                }
+            }
+            A::NextArticle => self.step_article(1),
+            A::PrevArticle => self.step_article(-1),
+            A::TogglePin => self.update(Message::ToggleStar),
+            A::ToggleRead => self.update(Message::ToggleRead),
+            A::OpenInBrowser => {
+                if let Some(r) = &self.reader {
+                    cosmic::task::message(Message::OpenInBrowser(r.article.url.clone()))
+                } else {
+                    cosmic::task::none()
+                }
+            }
+        }
+    }
+}
+
+/// `listen_with` callback: emit `KeyEvent` only for key presses no widget
+/// consumed — `Status::Captured` means a focused text field saw the key, so
+/// plain-letter shortcuts never fire while the user is typing.
+fn on_key_event(
+    event: cosmic::iced::Event,
+    status: cosmic::iced::event::Status,
+    _window: cosmic::iced::window::Id,
+) -> Option<Message> {
+    use cosmic::iced::keyboard;
+
+    if status != cosmic::iced::event::Status::Ignored {
+        return None;
+    }
+    match event {
+        cosmic::iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            ..
+        }) => Some(Message::KeyEvent {
+            key,
+            modifiers,
+            physical_key,
+        }),
+        _ => None,
+    }
 }
 
 impl cosmic::Application for App {
@@ -265,7 +385,7 @@ impl cosmic::Application for App {
             .text("Discover")
             .icon(cosmic::widget::icon::from_name("search-symbolic").icon())
             .id();
-        let _feeds = nav_model
+        let nav_feeds = nav_model
             .insert()
             .text("My Feeds")
             .icon(cosmic::widget::icon::from_name("feed-symbolic").icon())
@@ -284,11 +404,13 @@ impl cosmic::Application for App {
 
         let (settings, config) = Settings::load();
         let db_path = db::db_path();
+        let binds = crate::keybinds::Binds::load(&settings.key_binds);
 
         let app = App {
             core,
             nav_model,
             nav_discover,
+            nav_feeds,
             nav_pins,
             nav_settings,
             settings,
@@ -309,7 +431,12 @@ impl cosmic::Application for App {
             unread_only: true,
             pins: Vec::new(),
             pin_search: String::new(),
+            binds,
+            capturing: None,
+            search_input_id: cosmic::iced::core::widget::Id::unique(),
+            pin_search_id: cosmic::iced::core::widget::Id::unique(),
             reader: None,
+            pending_reader_ctx: Vec::new(),
             refreshing: false,
             refresh_status: String::new(),
             status_message: None,
@@ -347,6 +474,31 @@ impl cosmic::Application for App {
         cosmic::task::none()
     }
 
+    /// Escape (via `cosmic::keyboard_nav`): cancel a rebind capture, or go
+    /// back from the reader to the article list.
+    fn on_escape(&mut self) -> Task<Message> {
+        if self.capturing.is_some() {
+            self.capturing = None;
+            return cosmic::task::none();
+        }
+        if self.reader.is_some() {
+            return self.close_reader();
+        }
+        cosmic::task::none()
+    }
+
+    /// Ctrl+F (via `cosmic::keyboard_nav`): jump to the page's search field.
+    fn on_search(&mut self) -> Task<Message> {
+        if self.nav_model.active() == self.nav_pins {
+            return cosmic::widget::text_input::focus(self.pin_search_id.clone());
+        }
+        self.nav_model.activate(self.nav_discover);
+        cosmic::task::batch(vec![
+            cosmic::widget::text_input::focus(self.search_input_id.clone()),
+            self.reload_catalog(),
+        ])
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             // Watch config for changes (shared with the applet).
@@ -357,6 +509,9 @@ impl cosmic::Application for App {
             )
             .map(|u: cosmic_config::Update<Settings>| Message::ConfigUpdated(u.config)),
         ];
+
+        // Custom keyboard shortcuts (raw keys not consumed by widgets).
+        subs.push(cosmic::iced::event::listen_with(on_key_event));
 
         if self.settings.refresh_interval_mins > 0 {
             subs.push(cosmic::iced::time::every(Duration::from_secs(
@@ -506,7 +661,48 @@ impl cosmic::Application for App {
                 return cosmic::task::batch(vec![self.reload_articles(), self.reload_pins()]);
             }
 
+            Message::KeyEvent {
+                key,
+                modifiers,
+                physical_key,
+            } => {
+                if let Some(action) = self.capturing {
+                    // Wait for a real key — bare modifier presses don't bind.
+                    if crate::keybinds::is_modifier_key(&key) {
+                        return cosmic::task::none();
+                    }
+                    if key != cosmic::iced::keyboard::Key::Named(
+                        cosmic::iced::keyboard::key::Named::Escape,
+                    ) {
+                        self.binds
+                            .set(action, crate::keybinds::bind_from_press(modifiers, key));
+                        self.settings.key_binds = self.binds.to_config();
+                        self.settings.save(&self.config);
+                    }
+                    self.capturing = None;
+                    return cosmic::task::none();
+                }
+                if let Some(action) =
+                    self.binds.action_for(modifiers, &key, Some(&physical_key))
+                {
+                    return cosmic::task::message(Message::Shortcut(action));
+                }
+            }
+            Message::Shortcut(action) => {
+                return self.dispatch_shortcut(action);
+            }
+            Message::StartRebind(action) => {
+                self.capturing = Some(action);
+            }
+            Message::ResetKeybinds => {
+                self.binds.reset();
+                self.settings.key_binds = self.binds.to_config();
+                self.settings.save(&self.config);
+            }
+
             Message::OpenArticle(id) => {
+                // Snapshot the list context so j/k stepping survives reloads.
+                self.pending_reader_ctx = self.visible_article_ids();
                 let path = self.db_path.clone();
                 return cosmic::task::future(async move {
                     tokio::task::spawn_blocking(move || {
@@ -535,6 +731,7 @@ impl cosmic::Application for App {
                     let markdown = cosmic::widget::markdown::parse(&md).collect();
                     self.reader = Some(ReaderState {
                         article,
+                        context_ids: std::mem::take(&mut self.pending_reader_ctx),
                         markdown,
                         plain_text,
                         mode: self.settings.reading_mode,
@@ -546,11 +743,7 @@ impl cosmic::Application for App {
                 }
             }
             Message::BackToList => {
-                self.reader = None;
-                return cosmic::task::batch(vec![
-                    self.reload_articles(),
-                    self.reload_subscriptions(),
-                ]);
+                return self.close_reader();
             }
             Message::ToggleRead => {
                 if let Some(reader) = &self.reader {

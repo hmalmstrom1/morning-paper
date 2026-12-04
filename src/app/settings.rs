@@ -8,6 +8,7 @@ use super::{App, Message};
 use crate::models::ReadingMode;
 
 impl App {
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn view_settings(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
 
@@ -104,10 +105,31 @@ impl App {
                 button::standard("Sync now").on_press(Message::SyncCatalog),
             ));
 
+        // --- keyboard shortcuts ------------------------------------------
+        let mut keys = settings::section().title("Keyboard shortcuts");
+        for action in crate::keybinds::Action::ALL {
+            let label = if self.capturing == Some(*action) {
+                "Press keys…  (Esc cancels)".to_string()
+            } else {
+                self.binds
+                    .binding(*action)
+                    .map_or_default(crate::keybinds::format_binding)
+            };
+            keys = keys.add(settings::item(
+                action.label(),
+                button::text(label).on_press(Message::StartRebind(*action)),
+            ));
+        }
+        keys = keys.add(settings::item(
+            "Restore defaults",
+            button::text("Reset shortcuts").on_press(Message::ResetKeybinds),
+        ));
+
         let content = settings::view_column(vec![
             general.into(),
             appearance.into(),
             catalog.into(),
+            keys.into(),
         ])
         .padding(spacing.space_s);
 

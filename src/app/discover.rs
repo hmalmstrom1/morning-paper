@@ -14,6 +14,7 @@ impl App {
 
         // --- toolbar -----------------------------------------------------
         let search = text_input("Search feeds by title or URL…", &self.search)
+            .id(self.search_input_id.clone())
             .on_input(Message::SearchChanged)
             .width(Length::Fixed(320.0));
 

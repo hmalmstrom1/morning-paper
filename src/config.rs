@@ -23,6 +23,9 @@ pub struct Settings {
     pub custom_accent: String,
     /// Whether the discovery catalog has been synced at least once.
     pub catalog_synced: bool,
+    /// User keyboard bindings: `keybinds::Action::id()` → `"Ctrl+X"`.
+    /// Actions missing here fall back to `keybinds::defaults()`.
+    pub key_binds: std::collections::HashMap<String, String>,
 }
 
 impl Default for Settings {
@@ -36,6 +39,7 @@ impl Default for Settings {
             custom_text: "#3b3428".into(),
             custom_accent: "#8a5a2b".into(),
             catalog_synced: false,
+            key_binds: std::collections::HashMap::new(),
         }
     }
 }

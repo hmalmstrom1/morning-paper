@@ -8,6 +8,7 @@ pub mod category;
 pub mod config;
 pub mod db;
 pub mod fetch;
+pub mod keybinds;
 pub mod models;
 pub mod normalize;
 pub mod refresh;
