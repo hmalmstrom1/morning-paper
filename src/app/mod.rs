@@ -747,10 +747,16 @@ impl cosmic::Application for App {
 
     fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
         self.nav_model.activate(id);
-        if id == self.nav_pins {
-            return self.reload_pins();
+        let mut tasks = Vec::new();
+        // The reader overlays the active page — close it so top-level
+        // navigation is visible.
+        if self.reader.is_some() {
+            tasks.push(self.close_reader());
         }
-        cosmic::task::none()
+        if id == self.nav_pins {
+            tasks.push(self.reload_pins());
+        }
+        cosmic::task::batch(tasks)
     }
 
     /// Escape (via `cosmic::keyboard_nav`): cancel a rebind capture, or go
@@ -771,8 +777,8 @@ impl cosmic::Application for App {
         if self.nav_model.active() == self.nav_pins {
             return cosmic::widget::text_input::focus(self.pin_search_id.clone());
         }
-        self.nav_model.activate(self.nav_discover);
         cosmic::task::batch(vec![
+            self.on_nav_select(self.nav_discover),
             cosmic::widget::text_input::focus(self.search_input_id.clone()),
             self.reload_catalog(),
         ])
