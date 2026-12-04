@@ -526,6 +526,14 @@ impl App {
                     cosmic::task::none()
                 }
             }
+            // 'q': close the article card, focus returns to the list.
+            A::CloseReader => {
+                if self.reader.is_some() {
+                    self.close_reader()
+                } else {
+                    cosmic::task::none()
+                }
+            }
             // 'v': one-time web view — switches reader mode without
             // touching the persisted default.
             A::WebView => {
