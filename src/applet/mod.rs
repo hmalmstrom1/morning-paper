@@ -30,6 +30,7 @@ pub struct Applet {
     popup: Option<Id>,
     data: AppletData,
     refreshing: bool,
+    settings: Settings,
 }
 
 #[derive(Clone, Debug)]
@@ -42,7 +43,7 @@ pub enum Message {
     RefreshDone(std::result::Result<RefreshOutcome, String>),
     DataLoaded(AppletData),
     MarkAllRead,
-    OpenArticle(String),
+    OpenArticle(i64, String),
     OpenApp,
     ConfigUpdated(Settings),
 }
@@ -67,6 +68,7 @@ impl cosmic::Application for Applet {
             popup: None,
             data: AppletData::default(),
             refreshing: false,
+            settings: Settings::load().0,
         };
         (
             applet,
@@ -146,17 +148,25 @@ impl cosmic::Application for Applet {
                 return cosmic::task::future(async { load_data() })
                     .map(|d| cosmic::Action::App(Message::DataLoaded(d)));
             }
-            Message::OpenArticle(url) => {
-                if !url.is_empty() {
+            Message::OpenArticle(id, url) => {
+                if self.settings.open_applet_links_in_app {
+                    // Single-instance: forwards `--article` to the running
+                    // app (or spawns it) which opens the reader.
+                    let _ = std::process::Command::new("morning-paper")
+                        .arg("--article")
+                        .arg(id.to_string())
+                        .spawn();
+                } else if !url.is_empty() {
                     let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
                 }
             }
             Message::OpenApp => {
                 let _ = std::process::Command::new("morning-paper").spawn();
             }
-            Message::ConfigUpdated(_update) => {
+            Message::ConfigUpdated(update) => {
                 // Subscription interval adapts on next Subscription rebuild;
                 // refresh data now so the popup reflects any changes.
+                self.settings = update;
                 return cosmic::task::future(async { load_data() })
                     .map(|d| cosmic::Action::App(Message::DataLoaded(d)));
             }
@@ -254,7 +264,7 @@ impl Applet {
                     )
                     .class(cosmic::theme::Button::Text)
                     .width(Length::Fill)
-                    .on_press(Message::OpenArticle(article.url.clone())),
+                    .on_press(Message::OpenArticle(article.id, article.url.clone())),
                 );
             }
         }

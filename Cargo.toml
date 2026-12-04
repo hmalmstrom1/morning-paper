@@ -63,6 +63,7 @@ features = [
     "dbus-config",
     "markdown",
     "multi-window",
+    "single-instance",
     "tokio",
     "wayland",
     "winit",

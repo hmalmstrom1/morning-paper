@@ -36,6 +36,30 @@ pub struct CatalogPage {
     pub total: i64,
 }
 
+/// Launch flags: `--article <id>` opens a specific article in the reader.
+/// Forwarded over `DBus` by `run_single_instance` when a second instance is
+/// spawned (e.g., an applet headline click).
+#[derive(Debug, Clone, Default)]
+pub struct Flags {
+    pub article_id: Option<i64>,
+    /// String form of `article_id`, sent as the action args.
+    pub article_arg: Option<String>,
+}
+
+impl cosmic::app::CosmicFlags for Flags {
+    type SubCommand = &'static str;
+    type Args = Vec<String>;
+
+    fn action(&self) -> Option<&&'static str> {
+        static OPEN_ARTICLE: &str = "open-article";
+        self.article_id.map(|_| &OPEN_ARTICLE)
+    }
+
+    fn args(&self) -> Vec<&str> {
+        self.article_arg.iter().map(String::as_str).collect()
+    }
+}
+
 /// Which pane of the My Feeds page j/k navigation acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListPane {
@@ -105,6 +129,8 @@ pub enum Message {
     OpenArticle(i64),
     ArticleLoaded(Option<Article>),
     WebLoaded(Result<String, String>),
+    /// Open a specific article via `--article`/applet activation.
+    AppletOpenArticle(i64),
     BackToList,
     ToggleRead,
     ToggleStar,
@@ -112,6 +138,7 @@ pub enum Message {
     OpenInBrowser(String),
     // Settings
     SetNotifications(bool),
+    SetAppletLinksInApp(bool),
     SetRefreshInterval(u64),
     SetReadingTheme(usize),
     SetCustomColor(u8, String),
@@ -173,6 +200,8 @@ pub struct App {
     /// Article-list context captured when `OpenArticle` fires; moved into
     /// `ReaderState` once the article loads.
     pending_reader_ctx: Vec<i64>,
+    /// Article to open once its feed's list finishes loading (applet path).
+    pending_open_article: Option<i64>,
 
     refreshing: bool,
     refresh_status: String,
@@ -589,7 +618,7 @@ fn on_key_event(
 
 impl cosmic::Application for App {
     type Executor = executor::multi::Executor;
-    type Flags = ();
+    type Flags = Flags;
     type Message = Message;
     const APP_ID: &'static str = APP_ID;
 
@@ -601,7 +630,7 @@ impl cosmic::Application for App {
         &mut self.core
     }
 
-    fn init(core: Core, _flags: Self::Flags) -> (Self, Task<Message>) {
+    fn init(core: Core, flags: Self::Flags) -> (Self, Task<Message>) {
         let mut nav_model = nav_bar::Model::default();
         let nav_discover = nav_model
             .insert()
@@ -665,6 +694,7 @@ impl cosmic::Application for App {
             reader_scroll_id: cosmic::iced::core::widget::Id::unique(),
             reader: None,
             pending_reader_ctx: Vec::new(),
+            pending_open_article: None,
             refreshing: false,
             refresh_status: String::new(),
             status_message: None,
@@ -687,7 +717,28 @@ impl cosmic::Application for App {
         // Fetch fresh articles on launch.
         tasks.push(cosmic::task::message(Message::RefreshNow));
 
+        // `--article <id>` from an applet headline click.
+        if let Some(id) = flags.article_id {
+            tasks.push(cosmic::task::message(Message::AppletOpenArticle(id)));
+        }
+
         (app, cosmic::task::batch(tasks))
+    }
+
+    /// A second `morning-paper --article <id>` instance forwards its action
+    /// here over `DBus`; the window is activated by the runtime.
+    fn dbus_activation(
+        &mut self,
+        msg: cosmic::dbus_activation::Message,
+    ) -> Task<Message> {
+        if let cosmic::dbus_activation::Details::ActivateAction { action, args } =
+            msg.msg
+            && action == "open-article"
+            && let Some(id) = args.first().and_then(|s| s.parse::<i64>().ok())
+        {
+            return cosmic::task::message(Message::AppletOpenArticle(id));
+        }
+        cosmic::task::none()
     }
 
     fn nav_model(&self) -> Option<&nav_bar::Model> {
@@ -856,6 +907,12 @@ impl cosmic::Application for App {
             Message::ArticlesLoaded(articles) => {
                 self.articles = articles;
                 self.clamp_cursor();
+                // Deferred open (e.g. applet click): now that the target
+                // feed's list is loaded, `OpenArticle` captures the right
+                // j/k context.
+                if let Some(id) = self.pending_open_article.take() {
+                    return cosmic::task::message(Message::OpenArticle(id));
+                }
             }
             Message::ToggleUnreadOnly(v) => {
                 self.unread_only = v;
@@ -993,6 +1050,19 @@ impl cosmic::Application for App {
                     };
                 }
             }
+            Message::AppletOpenArticle(id) => {
+                // Select the article's subscription, then open the reader —
+                // brings the article into focus within its feed.
+                if let Ok(db) = Database::open_at(&self.db_path)
+                    && let Ok(Some(article)) = db.article(id)
+                {
+                    self.nav_model.activate(self.nav_feeds);
+                    self.pane = ListPane::Articles;
+                    self.selected_feed = Some(article.feed_id);
+                    self.pending_open_article = Some(id);
+                    return self.reload_articles();
+                }
+            }
             Message::BackToList => {
                 return self.close_reader();
             }
@@ -1039,6 +1109,11 @@ impl cosmic::Application for App {
                 let _ = self
                     .settings
                     .set_notifications_enabled(&self.config, v);
+            }
+            Message::SetAppletLinksInApp(v) => {
+                let _ = self
+                    .settings
+                    .set_open_applet_links_in_app(&self.config, v);
             }
             Message::SetRefreshInterval(v) => {
                 let _ = self

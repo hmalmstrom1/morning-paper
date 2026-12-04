@@ -35,6 +35,11 @@ impl App {
                     .on_toggle(Message::SetNotifications),
             ))
             .add(settings::item(
+                "Applet links open in app (not browser)",
+                toggler(self.settings.open_applet_links_in_app)
+                    .on_toggle(Message::SetAppletLinksInApp),
+            ))
+            .add(settings::item(
                 "Default reading mode",
                 widget::dropdown(
                     ["Rich", "Text", "Raw", "Web"].as_slice(),

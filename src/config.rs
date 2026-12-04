@@ -13,6 +13,9 @@ pub struct Settings {
     pub refresh_interval_mins: u64,
     /// Whether new articles produce desktop notifications.
     pub notifications_enabled: bool,
+    /// When true, applet headline clicks open the article in the app
+    /// instead of the browser.
+    pub open_applet_links_in_app: bool,
     /// Default reading mode for articles.
     pub reading_mode: ReadingMode,
     /// Reading theme for the article pane.
@@ -33,6 +36,7 @@ impl Default for Settings {
         Self {
             refresh_interval_mins: 30,
             notifications_enabled: true,
+            open_applet_links_in_app: false,
             reading_mode: ReadingMode::default(),
             reading_theme: ReadingThemeName::default(),
             custom_bg: "#faf6ee".into(),
