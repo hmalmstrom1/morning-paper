@@ -36,6 +36,13 @@ pub struct CatalogPage {
     pub total: i64,
 }
 
+/// Which pane of the My Feeds page j/k navigation acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListPane {
+    Sidebar,
+    Articles,
+}
+
 #[derive(Debug)]
 pub struct ReaderState {
     pub article: Article,
@@ -139,6 +146,12 @@ pub struct App {
     capturing: Option<crate::keybinds::Action>,
     search_input_id: cosmic::iced::core::widget::Id,
     pin_search_id: cosmic::iced::core::widget::Id,
+    /// Focused pane on the My Feeds page (sidebar vs. article list).
+    pane: ListPane,
+    /// j/k selection index into the visible article list.
+    article_cursor: Option<usize>,
+    articles_scroll_id: cosmic::iced::core::widget::Id,
+    pins_scroll_id: cosmic::iced::core::widget::Id,
 
     // reader
     reader: Option<ReaderState>,
@@ -305,6 +318,111 @@ impl App {
         }
     }
 
+    /// j/k outside the reader: move the selection within the focused pane —
+    /// subscriptions in the feeds sidebar, articles in the article list
+    /// (or the pins list on the Pins page).
+    #[allow(clippy::cast_precision_loss)]
+    fn move_cursor(&mut self, dir: isize) -> Task<Message> {
+        let on_feeds = self.nav_model.active() == self.nav_feeds;
+        let on_pins = self.nav_model.active() == self.nav_pins;
+
+        if on_feeds && self.pane == ListPane::Sidebar {
+            let count = self.subscriptions.len() + 1; // +1 for "All articles"
+            let cur = self.selected_feed.map_or(0, |id| {
+                self.subscriptions
+                    .iter()
+                    .position(|s| s.id == id)
+                    .map_or(0, |p| p + 1)
+            });
+            let Some(next) = cur.checked_add_signed(dir).filter(|n| *n < count) else {
+                return cosmic::task::none();
+            };
+            let feed = if next == 0 {
+                None
+            } else {
+                Some(self.subscriptions[next - 1].id)
+            };
+            return cosmic::task::message(Message::SelectFeed(feed));
+        }
+
+        if !on_feeds && !on_pins {
+            return cosmic::task::none();
+        }
+        let len = if on_pins {
+            self.pins.len()
+        } else {
+            self.articles.len()
+        };
+        if len == 0 {
+            return cosmic::task::none();
+        }
+        let next = self.article_cursor.map_or_else(
+            || if dir < 0 { len - 1 } else { 0 },
+            |c| c.checked_add_signed(dir).unwrap_or(0).min(len - 1),
+        );
+        self.article_cursor = Some(next);
+
+        let scroll_id = if on_pins {
+            self.pins_scroll_id.clone()
+        } else {
+            self.articles_scroll_id.clone()
+        };
+        let y = if len > 1 {
+            next as f32 / (len - 1) as f32
+        } else {
+            0.0
+        };
+        cosmic::iced::widget::scrollable::snap_to(
+            scroll_id,
+            cosmic::iced::widget::scrollable::RelativeOffset { x: None, y: Some(y) },
+        )
+    }
+
+    /// Alt+Right: descend one level — sidebar → article list → reader —
+    /// and step forward through articles once inside the reader.
+    fn forward(&mut self) -> Task<Message> {
+        if self.reader.is_some() {
+            return self.step_article(1);
+        }
+        if self.nav_model.active() == self.nav_feeds && self.pane == ListPane::Sidebar {
+            self.pane = ListPane::Articles;
+            return cosmic::task::none();
+        }
+        let ids = self.visible_article_ids();
+        let idx = self
+            .article_cursor
+            .unwrap_or(0)
+            .min(ids.len().saturating_sub(1));
+        match ids.get(idx) {
+            Some(id) => cosmic::task::message(Message::OpenArticle(*id)),
+            None => cosmic::task::none(),
+        }
+    }
+
+    /// Alt+Left: ascend one level — reader → article list → sidebar.
+    fn back(&mut self) -> Task<Message> {
+        if self.reader.is_some() {
+            return self.close_reader();
+        }
+        if self.nav_model.active() == self.nav_feeds && self.pane == ListPane::Articles {
+            self.pane = ListPane::Sidebar;
+        }
+        cosmic::task::none()
+    }
+
+    /// Keep `article_cursor` in range after a list reload (clamped, and
+    /// cleared when the list is empty).
+    fn clamp_cursor(&mut self) {
+        let len = if self.nav_model.active() == self.nav_pins {
+            self.pins.len()
+        } else {
+            self.articles.len()
+        };
+        self.article_cursor = self
+            .article_cursor
+            .and_then(|c| (len > 0).then(|| c.min(len - 1)));
+    }
+
     /// Route a keyboard action through the regular message handlers.
     fn dispatch_shortcut(&mut self, action: crate::keybinds::Action) -> Task<Message> {
         use crate::keybinds::Action as A;
@@ -314,15 +432,23 @@ impl App {
             A::NavPins => self.on_nav_select(self.nav_pins),
             A::NavSettings => self.on_nav_select(self.nav_settings),
             A::Refresh => self.update(Message::RefreshNow),
-            A::Back => {
+            A::Back => self.back(),
+            A::Forward => self.forward(),
+            // j/k: article stepping in the reader, list cursor otherwise.
+            A::NextArticle => {
                 if self.reader.is_some() {
-                    self.close_reader()
+                    self.step_article(1)
                 } else {
-                    cosmic::task::none()
+                    self.move_cursor(1)
                 }
             }
-            A::NextArticle => self.step_article(1),
-            A::PrevArticle => self.step_article(-1),
+            A::PrevArticle => {
+                if self.reader.is_some() {
+                    self.step_article(-1)
+                } else {
+                    self.move_cursor(-1)
+                }
+            }
             A::TogglePin => self.update(Message::ToggleStar),
             A::ToggleRead => self.update(Message::ToggleRead),
             A::OpenInBrowser => {
@@ -435,6 +561,10 @@ impl cosmic::Application for App {
             capturing: None,
             search_input_id: cosmic::iced::core::widget::Id::unique(),
             pin_search_id: cosmic::iced::core::widget::Id::unique(),
+            pane: ListPane::Articles,
+            article_cursor: None,
+            articles_scroll_id: cosmic::iced::core::widget::Id::unique(),
+            pins_scroll_id: cosmic::iced::core::widget::Id::unique(),
             reader: None,
             pending_reader_ctx: Vec::new(),
             refreshing: false,
@@ -627,6 +757,7 @@ impl cosmic::Application for App {
             }
             Message::ArticlesLoaded(articles) => {
                 self.articles = articles;
+                self.clamp_cursor();
             }
             Message::ToggleUnreadOnly(v) => {
                 self.unread_only = v;
@@ -648,6 +779,7 @@ impl cosmic::Application for App {
             }
             Message::PinnedLoaded(pins) => {
                 self.pins = pins;
+                self.clamp_cursor();
             }
             Message::SetPinned(id, pinned) => {
                 if let Ok(db) = Database::open_at(&self.db_path) {
@@ -703,6 +835,14 @@ impl cosmic::Application for App {
             Message::OpenArticle(id) => {
                 // Snapshot the list context so j/k stepping survives reloads.
                 self.pending_reader_ctx = self.visible_article_ids();
+                // Keep the list cursor on the article being opened.
+                if let Some(pos) = self
+                    .pending_reader_ctx
+                    .iter()
+                    .position(|x| *x == id)
+                {
+                    self.article_cursor = Some(pos);
+                }
                 let path = self.db_path.clone();
                 return cosmic::task::future(async move {
                     tokio::task::spawn_blocking(move || {

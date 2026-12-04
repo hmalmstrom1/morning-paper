@@ -28,8 +28,8 @@ impl App {
                 .center(Length::Fill),
             );
         } else {
-            for article in &self.pins {
-                list = list.push(article_row(article));
+            for (i, article) in self.pins.iter().enumerate() {
+                list = list.push(article_row(article, self.article_cursor == Some(i)));
             }
         }
 
@@ -44,7 +44,7 @@ impl App {
         Element::from(
             widget::column::with_capacity(2)
                 .push(header)
-                .push(widget::scrollable(list))
+                .push(widget::scrollable(list).id(self.pins_scroll_id.clone()))
                 .spacing(spacing.space_m)
                 .padding(spacing.space_s)
                 .width(Length::Fill)

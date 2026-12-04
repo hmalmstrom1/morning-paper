@@ -5,7 +5,7 @@ use cosmic::Element;
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, container, text, toggler};
 
-use super::{App, Message};
+use super::{App, ListPane, Message};
 use crate::models::Article;
 
 impl App {
@@ -51,8 +51,10 @@ impl App {
                 .center(Length::Fill),
             );
         } else {
-            for article in &self.articles {
-                list = list.push(article_row(article));
+            for (i, article) in self.articles.iter().enumerate() {
+                let selected =
+                    self.pane == ListPane::Articles && self.article_cursor == Some(i);
+                list = list.push(article_row(article, selected));
             }
         }
 
@@ -77,7 +79,10 @@ impl App {
 
         let articles_pane = widget::column::with_capacity(8)
             .push(toolbar)
-            .push(widget::scrollable(list))
+            .push(
+                widget::scrollable(list)
+                    .id(self.articles_scroll_id.clone()),
+            )
             .spacing(spacing.space_m)
             .padding(spacing.space_s)
             .width(Length::Fill)
@@ -131,7 +136,7 @@ fn feed_row(
 
 /// One article entry in a list: title + meta + summary snippet, with a
 /// pin/unpin icon button. Shared by the feeds list and the pins page.
-pub(crate) fn article_row(article: &Article) -> Element<'_, Message> {
+pub(crate) fn article_row(article: &Article, selected: bool) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
 
     let title_style = if article.read {
@@ -180,7 +185,11 @@ pub(crate) fn article_row(article: &Article) -> Element<'_, Message> {
     widget::row::with_capacity(2)
         .push(
             button::custom(container(row).width(Length::Fill))
-                .class(cosmic::theme::Button::Text)
+                .class(if selected {
+                    cosmic::theme::Button::Standard
+                } else {
+                    cosmic::theme::Button::Text
+                })
                 .width(Length::Fill)
                 .on_press(Message::OpenArticle(article.id)),
         )
