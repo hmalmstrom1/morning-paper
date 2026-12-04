@@ -403,6 +403,11 @@ impl App {
             self.pane = ListPane::Articles;
             return cosmic::task::none();
         }
+        self.open_cursor_article()
+    }
+
+    /// Enter: open the cursor-selected article (first row when unset).
+    fn open_cursor_article(&mut self) -> Task<Message> {
         let ids = self.visible_article_ids();
         let idx = self
             .article_cursor
@@ -524,6 +529,14 @@ impl App {
                     cosmic::task::message(Message::OpenInBrowser(r.article.url.clone()))
                 } else {
                     cosmic::task::none()
+                }
+            }
+            // Enter: open the selected row as an article card.
+            A::OpenSelected => {
+                if self.reader.is_some() {
+                    cosmic::task::none()
+                } else {
+                    self.open_cursor_article()
                 }
             }
             // 'q': close the article card, focus returns to the list.

@@ -31,6 +31,7 @@ pub enum Action {
     OpenInBrowser,
     WebView,
     CloseReader,
+    OpenSelected,
     ScrollDown,
     ScrollUp,
 }
@@ -51,6 +52,7 @@ impl Action {
         Self::OpenInBrowser,
         Self::WebView,
         Self::CloseReader,
+        Self::OpenSelected,
         Self::ScrollDown,
         Self::ScrollUp,
     ];
@@ -73,6 +75,7 @@ impl Action {
             Self::OpenInBrowser => "article.open_in_browser",
             Self::WebView => "article.web_view",
             Self::CloseReader => "article.close",
+            Self::OpenSelected => "article.open_selected",
             Self::ScrollDown => "article.scroll_down",
             Self::ScrollUp => "article.scroll_up",
         }
@@ -95,6 +98,7 @@ impl Action {
             Self::OpenInBrowser => "Open article in browser",
             Self::WebView => "Web view (one-time, readability)",
             Self::CloseReader => "Close article / back to list",
+            Self::OpenSelected => "Open selected article",
             Self::ScrollDown => "Scroll down in article",
             Self::ScrollUp => "Scroll up in article",
         }
@@ -141,6 +145,7 @@ pub fn defaults() -> Vec<(Action, KeyBind)> {
         (Action::OpenInBrowser, plain(Key::Character("o".into()))),
         (Action::WebView, plain(Key::Character("v".into()))),
         (Action::CloseReader, plain(Key::Character("q".into()))),
+        (Action::OpenSelected, plain(Key::Named(Named::Enter))),
         // Page-style scrolling — browser conventions.
         (Action::ScrollDown, plain(Key::Character(" ".into()))),
         (
