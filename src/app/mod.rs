@@ -152,6 +152,7 @@ pub struct App {
     article_cursor: Option<usize>,
     articles_scroll_id: cosmic::iced::core::widget::Id,
     pins_scroll_id: cosmic::iced::core::widget::Id,
+    reader_scroll_id: cosmic::iced::core::widget::Id,
 
     // reader
     reader: Option<ReaderState>,
@@ -399,6 +400,17 @@ impl App {
         }
     }
 
+    /// Space/Shift+Space: page-scroll the article body in the reader.
+    fn scroll_reader(&mut self, dy: f32) -> Task<Message> {
+        if self.reader.is_none() {
+            return cosmic::task::none();
+        }
+        cosmic::iced::widget::scrollable::scroll_by(
+            self.reader_scroll_id.clone(),
+            cosmic::iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+        )
+    }
+
     /// Alt+Left: ascend one level — reader → article list → sidebar.
     fn back(&mut self) -> Task<Message> {
         if self.reader.is_some() {
@@ -451,6 +463,8 @@ impl App {
             }
             A::TogglePin => self.update(Message::ToggleStar),
             A::ToggleRead => self.update(Message::ToggleRead),
+            A::ScrollDown => self.scroll_reader(600.0),
+            A::ScrollUp => self.scroll_reader(-600.0),
             A::OpenInBrowser => {
                 if let Some(r) = &self.reader {
                     cosmic::task::message(Message::OpenInBrowser(r.article.url.clone()))
@@ -565,6 +579,7 @@ impl cosmic::Application for App {
             article_cursor: None,
             articles_scroll_id: cosmic::iced::core::widget::Id::unique(),
             pins_scroll_id: cosmic::iced::core::widget::Id::unique(),
+            reader_scroll_id: cosmic::iced::core::widget::Id::unique(),
             reader: None,
             pending_reader_ctx: Vec::new(),
             refreshing: false,

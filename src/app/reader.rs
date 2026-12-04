@@ -100,6 +100,7 @@ impl App {
             ReadingMode::Text => widget::scrollable(
                 text::body(reader.plain_text.clone()).class(palette.text),
             )
+            .id(self.reader_scroll_id.clone())
             .into(),
             ReadingMode::Rich => {
                 let style = markdown::Style {
@@ -117,7 +118,9 @@ impl App {
                 let settings = markdown::Settings::with_text_size(17.0, style);
                 // markdown::view emits Uri (String) messages for links.
                 let view: Element<'_, String> = markdown::view(&reader.markdown, settings);
-                widget::scrollable(view.map(Message::OpenInBrowser)).into()
+                widget::scrollable(view.map(Message::OpenInBrowser))
+                    .id(self.reader_scroll_id.clone())
+                    .into()
             }
         };
 
