@@ -10,10 +10,6 @@ use crate::models::Article;
 
 impl App {
     pub(crate) fn view_feeds(&self) -> Element<'_, Message> {
-        if self.reader.is_some() {
-            return self.view_reader();
-        }
-
         let spacing = cosmic::theme::spacing();
 
         // --- feed sidebar ------------------------------------------------
@@ -46,6 +42,8 @@ impl App {
                 container(
                     text::body(if self.subscriptions.is_empty() {
                         "No subscriptions yet. Discover feeds to subscribe to."
+                    } else if self.unread_only {
+                        "All caught up. Turn off 'Unread only' to browse read articles."
                     } else {
                         "No articles. Try refreshing."
                     }),
@@ -131,7 +129,9 @@ fn feed_row(
         .into()
 }
 
-fn article_row(article: &Article) -> Element<'_, Message> {
+/// One article entry in a list: title + meta + summary snippet, with a
+/// pin/unpin icon button. Shared by the feeds list and the pins page.
+pub(crate) fn article_row(article: &Article) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
 
     let title_style = if article.read {
@@ -167,10 +167,27 @@ fn article_row(article: &Article) -> Element<'_, Message> {
         row = row.push(text::caption(snippet));
     }
 
-    button::custom(container(row).width(Length::Fill))
-        .class(cosmic::theme::Button::Text)
+    let pin = button::icon(
+        widget::icon::from_name(if article.starred {
+            "starred-symbolic"
+        } else {
+            "non-starred-symbolic"
+        })
+        .handle(),
+    )
+    .on_press(Message::SetPinned(article.id, !article.starred));
+
+    widget::row::with_capacity(2)
+        .push(
+            button::custom(container(row).width(Length::Fill))
+                .class(cosmic::theme::Button::Text)
+                .width(Length::Fill)
+                .on_press(Message::OpenArticle(article.id)),
+        )
+        .push(pin)
+        .align_y(Alignment::Center)
+        .spacing(spacing.space_xxs)
         .width(Length::Fill)
-        .on_press(Message::OpenArticle(article.id))
         .into()
 }
 

@@ -2,6 +2,7 @@
 
 pub mod discover;
 pub mod feeds;
+pub mod pins;
 pub mod reader;
 pub mod settings;
 
@@ -63,6 +64,10 @@ pub enum Message {
     ArticlesLoaded(Vec<Article>),
     ToggleUnreadOnly(bool),
     MarkAllRead,
+    // Pins page
+    PinSearchChanged(String),
+    PinnedLoaded(Vec<Article>),
+    SetPinned(i64, bool),
     // Reader
     OpenArticle(i64),
     ArticleLoaded(Option<Article>),
@@ -87,6 +92,7 @@ pub struct App {
     core: Core,
     nav_model: nav_bar::Model,
     nav_discover: nav_bar::Id,
+    nav_pins: nav_bar::Id,
     nav_settings: nav_bar::Id,
     settings: Settings,
     config: Config,
@@ -109,6 +115,9 @@ pub struct App {
     selected_feed: Option<i64>,
     articles: Vec<Article>,
     unread_only: bool,
+    // pins
+    pins: Vec<Article>,
+    pin_search: String,
 
     // reader
     reader: Option<ReaderState>,
@@ -208,6 +217,22 @@ impl App {
         .map(|a| cosmic::Action::App(Message::ArticlesLoaded(a)))
     }
 
+    fn reload_pins(&self) -> Task<Message> {
+        let path = self.db_path.clone();
+        let search = self.pin_search.clone();
+        cosmic::task::future(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                Database::open_at(&path)?.pinned_articles(&search)
+            })
+            .await;
+            match result {
+                Ok(Ok(a)) => a,
+                _ => Vec::new(),
+            }
+        })
+        .map(|a| cosmic::Action::App(Message::PinnedLoaded(a)))
+    }
+
     fn trigger_refresh(&self) -> Task<Message> {
         let path = self.db_path.clone();
         cosmic::task::future(async move {
@@ -245,6 +270,11 @@ impl cosmic::Application for App {
             .text("My Feeds")
             .icon(cosmic::widget::icon::from_name("feed-symbolic").icon())
             .id();
+        let nav_pins = nav_model
+            .insert()
+            .text("Pins")
+            .icon(cosmic::widget::icon::from_name("starred-symbolic").icon())
+            .id();
         let nav_settings = nav_model
             .insert()
             .text("Settings")
@@ -259,6 +289,7 @@ impl cosmic::Application for App {
             core,
             nav_model,
             nav_discover,
+            nav_pins,
             nav_settings,
             settings,
             config,
@@ -275,14 +306,20 @@ impl cosmic::Application for App {
             subscriptions: Vec::new(),
             selected_feed: None,
             articles: Vec::new(),
-            unread_only: false,
+            unread_only: true,
+            pins: Vec::new(),
+            pin_search: String::new(),
             reader: None,
             refreshing: false,
             refresh_status: String::new(),
             status_message: None,
         };
 
-        let mut tasks = vec![app.reload_subscriptions(), app.reload_catalog()];
+        let mut tasks = vec![
+            app.reload_subscriptions(),
+            app.reload_catalog(),
+            app.reload_pins(),
+        ];
 
         // Kick off a catalog sync on first run.
         let needs_sync = !app.settings.catalog_synced
@@ -304,6 +341,9 @@ impl cosmic::Application for App {
 
     fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
         self.nav_model.activate(id);
+        if id == self.nav_pins {
+            return self.reload_pins();
+        }
         cosmic::task::none()
     }
 
@@ -447,6 +487,25 @@ impl cosmic::Application for App {
                 ]);
             }
 
+            Message::PinSearchChanged(s) => {
+                self.pin_search = s;
+                return self.reload_pins();
+            }
+            Message::PinnedLoaded(pins) => {
+                self.pins = pins;
+            }
+            Message::SetPinned(id, pinned) => {
+                if let Ok(db) = Database::open_at(&self.db_path) {
+                    let _ = db.set_starred(id, pinned);
+                }
+                if let Some(r) = &mut self.reader
+                    && r.article.id == id
+                {
+                    r.article.starred = pinned;
+                }
+                return cosmic::task::batch(vec![self.reload_articles(), self.reload_pins()]);
+            }
+
             Message::OpenArticle(id) => {
                 let path = self.db_path.clone();
                 return cosmic::task::future(async move {
@@ -515,6 +574,7 @@ impl cosmic::Application for App {
                     if let Some(r) = &mut self.reader {
                         r.article.starred = new;
                     }
+                    return self.reload_pins();
                 }
             }
             Message::SetReadingMode(mode) => {
@@ -592,11 +652,17 @@ impl cosmic::Application for App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        // The reader overlays whichever page opened the article.
+        if self.reader.is_some() {
+            return self.view_reader();
+        }
         let active = self.nav_model.active();
         if active == self.nav_discover {
             self.view_discover()
         } else if active == self.nav_settings {
             self.view_settings()
+        } else if active == self.nav_pins {
+            self.view_pins()
         } else {
             self.view_feeds()
         }

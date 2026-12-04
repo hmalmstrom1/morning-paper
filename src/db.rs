@@ -455,6 +455,28 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Pinned (starred) articles, newest first. `search` is a plain-text
+    /// substring match against the locally stored title, summary, and body
+    /// — it never queries the remote articles.
+    pub fn pinned_articles(&self, search: &str) -> Result<Vec<Article>> {
+        let pattern = format!("%{}%", search.to_lowercase());
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.feed_id, s.title, a.uid, a.url, a.title, a.author,
+                    a.published_at, a.summary, a.content_html, a.read, a.starred
+             FROM articles a JOIN subscriptions s ON s.id = a.feed_id
+             WHERE a.starred = 1
+               AND (? = '' OR lower(a.title) LIKE ?
+                    OR lower(a.summary) LIKE ? OR lower(a.content_html) LIKE ?)
+             ORDER BY a.published_at IS NULL, a.published_at DESC, a.fetched_at DESC
+             LIMIT 500",
+        )?;
+        let rows = stmt.query_map(
+            params![search.to_lowercase(), pattern, pattern, pattern],
+            map_article,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn article(&self, id: i64) -> Result<Option<Article>> {
         Ok(self
             .conn
@@ -709,5 +731,64 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn pinned_articles_search_is_local() {
+        let db = test_db();
+        let feed_id = db
+            .subscribe(None, "https://example.com/feed", "Example", None, None)
+            .unwrap();
+        let articles = [
+            NewArticle {
+                uid: "a1".into(),
+                url: "https://example.com/a1".into(),
+                title: "Rust async patterns".into(),
+                author: None,
+                published_at: Some(1_700_000_000),
+                summary: Some("Channels and tasks".into()),
+                content_html: None,
+            },
+            NewArticle {
+                uid: "a2".into(),
+                url: "https://example.com/a2".into(),
+                title: "Cooking tips".into(),
+                author: None,
+                published_at: Some(1_700_000_100),
+                summary: None,
+                content_html: Some("<p>Sourdough fermentation</p>".into()),
+            },
+            NewArticle {
+                uid: "a3".into(),
+                url: "https://example.com/a3".into(),
+                title: "Unrelated".into(),
+                author: None,
+                published_at: Some(1_700_000_200),
+                summary: None,
+                content_html: None,
+            },
+        ];
+        db.insert_articles(feed_id, &articles).unwrap();
+        let all = db.articles(None, false, false, 10).unwrap();
+        for a in &all {
+            if a.title != "Unrelated" {
+                db.set_starred(a.id, true).unwrap();
+            }
+        }
+
+        // All pinned, newest first.
+        let pinned = db.pinned_articles("").unwrap();
+        assert_eq!(pinned.len(), 2);
+        assert_eq!(pinned[0].title, "Cooking tips");
+
+        // Search hits title, summary, and body content.
+        assert_eq!(db.pinned_articles("async").unwrap().len(), 1);
+        assert_eq!(db.pinned_articles("fermentation").unwrap().len(), 1);
+        assert_eq!(db.pinned_articles("nomatch").unwrap().len(), 0);
+        // Unpinned articles never appear.
+        assert!(db
+            .pinned_articles("Unrelated")
+            .unwrap()
+            .is_empty());
     }
 }
