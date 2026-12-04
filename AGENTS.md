@@ -1,0 +1,52 @@
+# morning-paper
+
+COSMIC desktop RSS reader: a libcosmic app (`morning-paper`) plus a panel
+applet (`morning-paper-applet`) sharing one library crate and one SQLite
+database.
+
+## Layout
+
+- `src/lib.rs` — library root (`#![allow(clippy::missing_errors_doc)]`)
+- `src/main.rs` — reader app entry point (`cosmic::app::run`)
+- `src/bin/morning-paper-applet.rs` — applet entry (`cosmic::applet::run`)
+- `src/models.rs` — `CatalogFeed`, `Subscription`, `Article`, `ReadingMode`,
+  `ReadingThemeName` (serde-derived for cosmic-config)
+- `src/normalize.rs` — URL normalization used for dedupe (`UNIQUE normalized_url`)
+- `src/db.rs` — rusqlite layer (WAL, migrations via `meta.schema_version`)
+- `src/catalog/` — crawlers: `awesome_rss` (GitHub tree API + OPML),
+  `infobubble` (YAML catalog), `all_about_rss` (best-effort markdown scrape)
+- `src/fetch.rs` — conditional GET (ETag/If-Modified-Since) + feed-rs parsing
+- `src/refresh.rs` — background refresh loop over enabled subscriptions
+- `src/config.rs` — `Settings` persisted via `CosmicConfigEntry` derive
+- `src/themes.rs` — reader-pane palettes (Light/Dark/Sepia/Newspaper/Book/
+  Slate/System/Custom); `unreadable_literal` allowed for `0xRRGGBB` constants
+- `src/app/` — app pages: `discover`, `feeds`, `reader`, `settings`
+- `src/applet/` — panel applet: badge, popup (`app_popup` surface action),
+  refresh tick, `notify-rust` notifications
+
+## Commands
+
+- Build: `cargo build` (debug) / `cargo build --release`
+- Run app: `cargo run --bin morning-paper`
+- Run applet: `cargo run --bin morning-paper-applet` (only integrates under
+  a COSMIC session; on other desktops it just makes a layer-shell surface)
+- Test: `cargo test` — unit tests for normalize, db, catalog parsers, fetch
+- Live network tests (ignored by default):
+  `cargo test --test live_catalog -- --ignored`
+- Lint: `cargo clippy --all-targets -- -W clippy::pedantic` (must stay clean)
+- Install (requires `just`): `cargo build --release && just install`
+  installs binaries + desktop entries + icon + metainfo under `/usr`;
+  override with `just rootdir=~/.local prefix= install`
+
+## Notes
+
+- libcosmic is pinned to git master (`pop-os/libcosmic`) — this fork's iced
+  requires `widget::column::with_capacity(n)`/`row::with_capacity(n)` instead
+  of `column()`/`row()`, and text coloring uses `.class(color)` not `.color()`.
+- `cosmic::widget::markdown` needs the `markdown` cargo feature.
+- Config watching uses `cosmic_config::config_subscription`; the
+  `CosmicConfigEntry` trait must be imported to call `Settings::VERSION`.
+- App DB: `~/.local/share/morning-paper/morning-paper.db` (shared with applet).
+- Outside COSMIC, `cosmic_config::dbus` watcher errors are expected noise.
+- infobubble catalog (~108k feeds) dominates the catalog; all-about-rss
+  yields few entries (its README is a tools directory — heuristic scrape).

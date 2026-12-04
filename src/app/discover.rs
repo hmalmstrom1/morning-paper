@@ -1,0 +1,150 @@
+//! Discover page: filterable catalog of discoverable feeds shown as
+//! subscribe-able cards.
+
+use cosmic::Element;
+use cosmic::iced::{Alignment, Length};
+use cosmic::widget::{self, button, container, dropdown, text, text_input};
+
+use super::{App, Message};
+use crate::models::CatalogFeed;
+
+impl App {
+    pub(crate) fn view_discover(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+
+        // --- toolbar -----------------------------------------------------
+        let search = text_input("Search feeds by title or URL…", &self.search)
+            .on_input(Message::SearchChanged)
+            .width(Length::Fixed(320.0));
+
+        let mut category_names: Vec<String> = Vec::with_capacity(self.categories.len() + 1);
+        category_names.push(format!("All categories ({})", self.catalog_total));
+        for (name, count) in &self.categories {
+            category_names.push(format!("{name} ({count})"));
+        }
+        let category = dropdown(
+            category_names,
+            Some(self.category_index),
+            Message::CategoryChanged,
+        )
+        .width(Length::Fixed(300.0));
+
+        let mut sync_button = button::text("Syncing…");
+        if !self.catalog_syncing {
+            sync_button = button::text("Re-sync catalog").on_press(Message::SyncCatalog);
+        }
+
+        let toolbar = widget::row::with_capacity(4)
+            .push(search)
+            .push(category)
+            .push(widget::space::horizontal())
+            .push(sync_button)
+            .spacing(spacing.space_s)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+        // --- feed list ---------------------------------------------------
+        let mut list = widget::column::with_capacity(8).spacing(spacing.space_xs);
+
+        if let Some(err) = &self.catalog_error {
+            list = list.push(
+                container(text::body(format!("Catalog error: {err}")))
+                    .padding(spacing.space_s)
+                    .width(Length::Fill),
+            );
+        }
+
+        if self.catalog.is_empty() && !self.catalog_syncing {
+            list = list.push(
+                container(
+                    widget::column::with_capacity(8)
+                        .push(text::title3("No feeds discovered yet"))
+                        .push(text::body(
+                            "Run a catalog sync to fetch feed lists from the public catalogs.",
+                        ))
+                        .push(
+                            button::suggested("Sync catalog now").on_press(Message::SyncCatalog),
+                        )
+                        .spacing(spacing.space_m)
+                        .align_x(Alignment::Center),
+                )
+                .center(Length::Fill),
+            );
+        }
+
+        for feed in &self.catalog {
+            list = list.push(feed_card(feed));
+        }
+
+        let content = widget::column::with_capacity(8)
+            .push(toolbar)
+            .push(widget::scrollable(list))
+            .spacing(spacing.space_m)
+            .padding(spacing.space_s)
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        Element::from(content)
+    }
+}
+
+fn feed_card(feed: &CatalogFeed) -> Element<'_, Message> {
+    let spacing = cosmic::theme::spacing();
+
+    let title = if feed.title.is_empty() {
+        crate::normalize::url_label(&feed.url)
+    } else {
+        feed.title.clone()
+    };
+
+    let mut meta = widget::row::with_capacity(4).spacing(spacing.space_xs).align_y(Alignment::Center);
+    if !feed.category.is_empty() {
+        meta = meta.push(
+            container(text::caption(feed.category.clone()))
+                .padding([spacing.space_xxs, spacing.space_xs])
+                .class(cosmic::theme::Container::Secondary),
+        );
+    }
+    meta = meta.push(text::caption(feed.source.replace(',', ", ")));
+
+    let description = feed
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or(feed.url.as_str());
+
+    let action: Element<'_, Message> = if feed.subscribed {
+        button::standard("Subscribed")
+            .on_press(Message::Unsubscribe(feed.normalized_url.clone()))
+            .into()
+    } else {
+        button::suggested("Subscribe")
+            .on_press(Message::Subscribe(
+                feed.id,
+                feed.normalized_url.clone(),
+            ))
+            .into()
+    };
+
+    let card = widget::row::with_capacity(3)
+        .push(
+            widget::column::with_capacity(8)
+                .push(text::body(title).font(cosmic::font::semibold()))
+                .push(meta)
+                .push(text::caption(description.to_string()))
+                .spacing(spacing.space_xxs)
+                .width(Length::Fill),
+        )
+        .push(widget::space::horizontal())
+        .push(action)
+        .spacing(spacing.space_s)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+    container(card)
+        .padding(spacing.space_s)
+        .width(Length::Fill)
+        .class(cosmic::theme::Container::Card)
+        .into()
+}

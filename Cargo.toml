@@ -1,0 +1,75 @@
+[package]
+name = "morning-paper"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "An RSS reader and feed discovery tool for the COSMIC desktop"
+
+[lib]
+name = "morning_paper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "morning-paper"
+path = "src/main.rs"
+
+[[bin]]
+name = "morning-paper-applet"
+path = "src/bin/morning-paper-applet.rs"
+
+[dependencies]
+anyhow = "1"
+feed-rs = { version = "2", features = ["sanitize"] }
+futures-util = "0.3"
+html2md = "0.2"
+html2text = "0.17"
+i18n-embed-fl = "0.10"
+jiff = "0.2"
+notify-rust = { version = "4", default-features = false, features = ["d"] }
+opml = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "json",
+] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+directories = "6"
+env_logger = "0.11"
+log = "0.4"
+
+[dependencies.i18n-embed]
+version = "0.16"
+features = ["fluent-system", "desktop-requester"]
+
+[dependencies.cosmic-config]
+git = "https://github.com/pop-os/libcosmic.git"
+features = ["macro", "subscription", "tokio"]
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+features = [
+    "applet",
+    "applet-token",
+    "dbus-config",
+    "markdown",
+    "multi-window",
+    "tokio",
+    "wayland",
+    "winit",
+]
+
+[profile.release]
+lto = "thin"
+opt-level = 3
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

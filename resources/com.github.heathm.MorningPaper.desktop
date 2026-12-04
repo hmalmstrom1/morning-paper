@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Morning Paper
+Comment=RSS reader and feed discovery for COSMIC
+Type=Application
+Exec=morning-paper
+Icon=com.github.heathm.MorningPaper
+Terminal=false
+Categories=Network;News;
+Keywords=RSS;Feed;News;Atom;Reader;
+StartupNotify=true

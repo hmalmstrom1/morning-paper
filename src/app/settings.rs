@@ -1,0 +1,129 @@
+//! Settings page.
+
+use cosmic::Element;
+use cosmic::iced::Length;
+use cosmic::widget::{self, button, settings, spin_button, text, text_input, toggler};
+
+use super::{App, Message};
+use crate::models::ReadingMode;
+
+impl App {
+    pub(crate) fn view_settings(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+
+        let sync_label = self
+            .db_last_sync_label();
+
+        let general = settings::section()
+            .title("General")
+            .add(settings::item(
+                "Refresh interval (minutes)",
+                spin_button(
+                    format!("{}", self.settings.refresh_interval_mins),
+                    "refresh interval",
+                    self.settings.refresh_interval_mins,
+                    5,
+                    5,
+                    1440,
+                    Message::SetRefreshInterval,
+                ),
+            ))
+            .add(settings::item(
+                "Desktop notifications for new articles",
+                toggler(self.settings.notifications_enabled)
+                    .on_toggle(Message::SetNotifications),
+            ))
+            .add(settings::item(
+                "Default reading mode",
+                widget::dropdown(
+                    ["Rich", "Text"].as_slice(),
+                    Some(match self.settings.reading_mode {
+                        ReadingMode::Rich => 0,
+                        ReadingMode::Text => 1,
+                    }),
+                    |i| {
+                        Message::SetReadingMode(if i == 0 {
+                            ReadingMode::Rich
+                        } else {
+                            ReadingMode::Text
+                        })
+                    },
+                ),
+            ));
+
+        let theme_names: Vec<String> = crate::models::READING_THEMES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let theme_idx = crate::models::READING_THEMES
+            .iter()
+            .position(|t| *t == self.settings.reading_theme)
+            .unwrap_or(0);
+
+        let mut appearance = settings::section()
+            .title("Reading theme")
+            .add(settings::item(
+                "Theme",
+                widget::dropdown(
+                    theme_names,
+                    Some(theme_idx),
+                    Message::SetReadingTheme,
+                ),
+            ));
+
+        if self.settings.reading_theme == crate::models::ReadingThemeName::Custom {
+            appearance = appearance
+                .add(settings::item(
+                    "Custom background (hex)",
+                    text_input("#faf6ee", &self.settings.custom_bg)
+                        .on_input(|v| Message::SetCustomColor(0, v))
+                        .width(Length::Fixed(140.0)),
+                ))
+                .add(settings::item(
+                    "Custom text (hex)",
+                    text_input("#3b3428", &self.settings.custom_text)
+                        .on_input(|v| Message::SetCustomColor(1, v))
+                        .width(Length::Fixed(140.0)),
+                ))
+                .add(settings::item(
+                    "Custom accent (hex)",
+                    text_input("#8a5a2b", &self.settings.custom_accent)
+                        .on_input(|v| Message::SetCustomColor(2, v))
+                        .width(Length::Fixed(140.0)),
+                ));
+        }
+
+        let catalog = settings::section()
+            .title("Feed catalog")
+            .add(settings::item(
+                "Catalog status",
+                text::body(sync_label),
+            ))
+            .add(settings::item(
+                "Re-sync catalog",
+                button::standard("Sync now").on_press(Message::SyncCatalog),
+            ));
+
+        let content = settings::view_column(vec![
+            general.into(),
+            appearance.into(),
+            catalog.into(),
+        ])
+        .padding(spacing.space_s);
+
+        widget::scrollable(content).into()
+    }
+
+    fn db_last_sync_label(&self) -> String {
+        match crate::db::Database::open().and_then(|d| d.last_catalog_sync()) {
+            Ok(Some(ts)) => {
+                let pretty = jiff::Timestamp::from_second(ts).map_or_else(
+                    |_| ts.to_string(),
+                    |t| t.strftime("%Y-%m-%d %H:%M").to_string(),
+                );
+                format!("{} feeds · last synced {pretty}", self.catalog_total)
+            }
+            _ => format!("{} feeds · never synced", self.catalog_total),
+        }
+    }
+}

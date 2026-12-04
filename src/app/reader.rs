@@ -1,0 +1,151 @@
+//! Reader pane: displays an article in text-only or rich (markdown) mode,
+//! with reading themes applied to the pane.
+
+use cosmic::Element;
+use cosmic::iced::{self, Alignment, Length};
+use cosmic::widget::{self, button, container, dropdown, markdown, text};
+
+use super::{App, Message};
+use crate::models::{READING_THEMES, ReadingMode};
+use crate::themes;
+
+const MODE_NAMES: &[&str] = &["Rich", "Text"];
+
+impl App {
+    #[allow(clippy::too_many_lines)] // view fns grow with widget count
+    pub(crate) fn view_reader(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+        let Some(reader) = &self.reader else {
+            return container(text::body("No article"))
+                .center(Length::Fill)
+                .into();
+        };
+
+        // --- toolbar -----------------------------------------------------
+        let mode_idx = match reader.mode {
+            ReadingMode::Rich => 0,
+            ReadingMode::Text => 1,
+        };
+
+        let theme_names: Vec<String> = READING_THEMES.iter().map(ToString::to_string).collect();
+        let theme_idx = READING_THEMES
+            .iter()
+            .position(|t| *t == self.settings.reading_theme)
+            .unwrap_or(0);
+
+        let toolbar = widget::row::with_capacity(7)
+            .push(button::text("Back").on_press(Message::BackToList))
+            .push(widget::space::horizontal())
+            .push(dropdown(
+                MODE_NAMES,
+                Some(mode_idx),
+                |i| {
+                    Message::SetReadingMode(if i == 0 {
+                        ReadingMode::Rich
+                    } else {
+                        ReadingMode::Text
+                    })
+                },
+            ))
+            .push(dropdown(
+                theme_names,
+                Some(theme_idx),
+                Message::SetReadingTheme,
+            ))
+            .push(
+                button::icon(
+                    widget::icon::from_name(if reader.article.starred {
+                        "starred-symbolic"
+                    } else {
+                        "non-starred-symbolic"
+                    })
+                    .handle(),
+                )
+                .on_press(Message::ToggleStar),
+            )
+            .push(
+                button::text(if reader.article.read {
+                    "Mark unread"
+                } else {
+                    "Mark read"
+                })
+                .on_press(Message::ToggleRead),
+            )
+            .push(
+                button::suggested("Open in browser")
+                    .on_press(Message::OpenInBrowser(reader.article.url.clone())),
+            )
+            .spacing(spacing.space_s)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+        // --- article content ---------------------------------------------
+        let palette = self.settings.reading_theme.palette(
+            &cosmic::theme::active(),
+            themes::parse_hex(&self.settings.custom_bg),
+            themes::parse_hex(&self.settings.custom_text),
+            themes::parse_hex(&self.settings.custom_accent),
+        );
+
+        let mut meta = widget::row::with_capacity(4).spacing(spacing.space_xs);
+        if let Some(author) = &reader.article.author {
+            meta = meta.push(text::caption(format!("by {author}")).class(palette.muted));
+        }
+        meta = meta.push(
+            text::caption(reader.article.feed_title.clone()).class(palette.muted),
+        );
+
+        // Scrollable body content (already scrollable; not nested again).
+        let body: Element<'_, Message> = match reader.mode {
+            ReadingMode::Text => widget::scrollable(
+                text::body(reader.plain_text.clone()).class(palette.text),
+            )
+            .into(),
+            ReadingMode::Rich => {
+                let style = markdown::Style {
+                    font: iced::Font::DEFAULT,
+                    inline_code_highlight: markdown::Highlight {
+                        background: palette.surface.into(),
+                        border: iced::border::rounded(4),
+                    },
+                    inline_code_padding: iced::padding::left(1).right(1),
+                    inline_code_color: palette.text,
+                    inline_code_font: iced::Font::MONOSPACE,
+                    code_block_font: iced::Font::MONOSPACE,
+                    link_color: palette.accent,
+                };
+                let settings = markdown::Settings::with_text_size(17.0, style);
+                // markdown::view emits Uri (String) messages for links.
+                let view: Element<'_, String> = markdown::view(&reader.markdown, settings);
+                widget::scrollable(view.map(Message::OpenInBrowser)).into()
+            }
+        };
+
+        let article = container(
+            widget::column::with_capacity(8)
+                .push(text::title2(reader.article.title.clone()).class(palette.text))
+                .push(meta)
+                .push(body)
+                .spacing(spacing.space_m)
+                .padding(spacing.space_l)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(palette.bg.into()),
+            text_color: Some(palette.text),
+            ..Default::default()
+        });
+
+        Element::from(
+            widget::column::with_capacity(8)
+                .push(toolbar)
+                .push(article)
+                .padding(spacing.space_s)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+    }
+}

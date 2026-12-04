@@ -1,0 +1,576 @@
+//! The `morning-paper` reader application.
+
+pub mod discover;
+pub mod feeds;
+pub mod reader;
+pub mod settings;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use cosmic::app::{Core, Task};
+use cosmic::cosmic_config::{self, Config, CosmicConfigEntry};
+use cosmic::iced::Subscription;
+use cosmic::iced::time::Duration;
+use cosmic::widget::nav_bar;
+use cosmic::{Element, executor};
+
+use crate::catalog::SyncResult;
+use crate::config::Settings;
+use crate::db::{self, Database};
+use crate::models::{
+    Article, CatalogFeed, ReadingMode, Subscription as FeedSubscription,
+};
+use crate::refresh::RefreshOutcome;
+use crate::{APP_ID, catalog, refresh};
+
+/// Result of a load of catalog feeds for the discover page.
+#[derive(Clone, Debug)]
+pub struct CatalogPage {
+    pub feeds: Vec<Arc<CatalogFeed>>,
+    pub categories: Vec<(String, i64)>,
+    pub total: i64,
+}
+
+#[derive(Debug)]
+pub struct ReaderState {
+    pub article: Article,
+    /// Parsed markdown items for rich mode (built on demand).
+    pub markdown: Vec<cosmic::widget::markdown::Item>,
+    pub plain_text: String,
+    pub mode: ReadingMode,
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    // Navigation
+    NavSelect(nav_bar::Id),
+    // Discover page
+    SearchChanged(String),
+    CategoryChanged(usize),
+    CatalogLoaded(std::result::Result<CatalogPage, String>),
+    SyncCatalog,
+    CatalogSyncDone(std::result::Result<SyncResult, String>),
+    LoadMore,
+    Subscribe(i64, String),
+    Unsubscribe(String),
+    // Feeds page
+    SubscriptionsLoaded(Vec<FeedSubscription>),
+    SelectFeed(Option<i64>),
+    ArticlesLoaded(Vec<Article>),
+    ToggleUnreadOnly(bool),
+    MarkAllRead,
+    // Reader
+    OpenArticle(i64),
+    ArticleLoaded(Option<Article>),
+    BackToList,
+    ToggleRead,
+    ToggleStar,
+    SetReadingMode(ReadingMode),
+    OpenInBrowser(String),
+    // Settings
+    SetNotifications(bool),
+    SetRefreshInterval(u64),
+    SetReadingTheme(usize),
+    SetCustomColor(u8, String),
+    ConfigUpdated(Settings),
+    // Refresh
+    RefreshNow,
+    RefreshTick(cosmic::iced::time::Instant),
+    RefreshDone(std::result::Result<RefreshOutcome, String>),
+}
+
+pub struct App {
+    core: Core,
+    nav_model: nav_bar::Model,
+    nav_discover: nav_bar::Id,
+    nav_settings: nav_bar::Id,
+    settings: Settings,
+    config: Config,
+    db_path: PathBuf,
+
+    // discover
+    search: String,
+    category_index: usize,
+    categories: Vec<(String, i64)>,
+    catalog: Vec<Arc<CatalogFeed>>,
+    catalog_total: i64,
+    catalog_syncing: bool,
+    catalog_error: Option<String>,
+
+    // feeds
+    subscriptions: Vec<FeedSubscription>,
+    selected_feed: Option<i64>,
+    articles: Vec<Article>,
+    unread_only: bool,
+
+    // reader
+    reader: Option<ReaderState>,
+
+    refreshing: bool,
+    refresh_status: String,
+    status_message: Option<String>,
+}
+
+impl App {
+    /// The category filter currently applied (index 0 = all categories).
+    fn selected_category(&self) -> Option<&str> {
+        if self.category_index == 0 {
+            None
+        } else {
+            self.categories
+                .get(self.category_index - 1)
+                .map(|(c, _)| c.as_str())
+        }
+    }
+
+    fn reload_catalog(&self) -> Task<Message> {
+        let path = self.db_path.clone();
+        let search = self.search.clone();
+        let category = self.selected_category().map(str::to_string);
+        cosmic::task::future(async move {
+            let result = tokio::task::spawn_blocking(move || -> anyhow::Result<CatalogPage> {
+                let db = Database::open_at(&path)?;
+                let feeds = db
+                    .catalog_feeds(&search, category.as_deref(), 200, 0)?
+                    .into_iter()
+                    .map(Arc::new)
+                    .collect();
+                let categories = db.catalog_categories()?;
+                let total = db.catalog_count()?;
+                Ok(CatalogPage {
+                    feeds,
+                    categories,
+                    total,
+                })
+            })
+            .await;
+            match result {
+                Ok(Ok(page)) => Ok(page),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+        .map(|r: Result<CatalogPage, String>| {
+            cosmic::Action::App(Message::CatalogLoaded(r))
+        })
+    }
+
+    fn reload_subscriptions(&self) -> Task<Message> {
+        let path = self.db_path.clone();
+        cosmic::task::future(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                Database::open_at(&path)?.subscriptions(false)
+            })
+            .await;
+            match result {
+                Ok(Ok(subs)) => subs,
+                _ => Vec::new(),
+            }
+        })
+        .map(|subs| cosmic::Action::App(Message::SubscriptionsLoaded(subs)))
+    }
+
+    fn reload_articles(&self) -> Task<Message> {
+        let path = self.db_path.clone();
+        let feed = self.selected_feed;
+        let unread = self.unread_only;
+        cosmic::task::future(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                Database::open_at(&path)?.articles(feed, unread, false, 300)
+            })
+            .await;
+            match result {
+                Ok(Ok(a)) => a,
+                _ => Vec::new(),
+            }
+        })
+        .map(|a| cosmic::Action::App(Message::ArticlesLoaded(a)))
+    }
+
+    fn trigger_refresh(&self) -> Task<Message> {
+        let path = self.db_path.clone();
+        cosmic::task::future(async move {
+            refresh::refresh_all(&path)
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .map(|r| cosmic::Action::App(Message::RefreshDone(r)))
+    }
+}
+
+impl cosmic::Application for App {
+    type Executor = executor::multi::Executor;
+    type Flags = ();
+    type Message = Message;
+    const APP_ID: &'static str = APP_ID;
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn init(core: Core, _flags: Self::Flags) -> (Self, Task<Message>) {
+        let mut nav_model = nav_bar::Model::default();
+        let nav_discover = nav_model
+            .insert()
+            .text("Discover")
+            .icon(cosmic::widget::icon::from_name("search-symbolic").icon())
+            .id();
+        let _feeds = nav_model
+            .insert()
+            .text("My Feeds")
+            .icon(cosmic::widget::icon::from_name("feed-symbolic").icon())
+            .id();
+        let nav_settings = nav_model
+            .insert()
+            .text("Settings")
+            .icon(cosmic::widget::icon::from_name("settings-symbolic").icon())
+            .id();
+        nav_model.activate(nav_discover);
+
+        let (settings, config) = Settings::load();
+        let db_path = db::db_path();
+
+        let app = App {
+            core,
+            nav_model,
+            nav_discover,
+            nav_settings,
+            settings,
+            config,
+            db_path,
+            search: String::new(),
+            category_index: 0,
+            categories: Vec::new(),
+            catalog: Vec::new(),
+            catalog_total: 0,
+            catalog_syncing: false,
+            catalog_error: None,
+            subscriptions: Vec::new(),
+            selected_feed: None,
+            articles: Vec::new(),
+            unread_only: false,
+            reader: None,
+            refreshing: false,
+            refresh_status: String::new(),
+            status_message: None,
+        };
+
+        let mut tasks = vec![app.reload_subscriptions(), app.reload_catalog()];
+
+        // Kick off a catalog sync on first run.
+        let needs_sync = !app.settings.catalog_synced
+            || Database::open()
+                .and_then(|d| d.last_catalog_sync())
+                .map_or(true, |ts| ts.is_none());
+        if needs_sync {
+            tasks.push(cosmic::task::message(Message::SyncCatalog));
+        }
+        // Fetch fresh articles on launch.
+        tasks.push(cosmic::task::message(Message::RefreshNow));
+
+        (app, cosmic::task::batch(tasks))
+    }
+
+    fn nav_model(&self) -> Option<&nav_bar::Model> {
+        Some(&self.nav_model)
+    }
+
+    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
+        self.nav_model.activate(id);
+        cosmic::task::none()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            // Watch config for changes (shared with the applet).
+            cosmic::cosmic_config::config_subscription(
+                0,
+                std::borrow::Cow::Borrowed(APP_ID),
+                Settings::VERSION,
+            )
+            .map(|u: cosmic_config::Update<Settings>| Message::ConfigUpdated(u.config)),
+        ];
+
+        if self.settings.refresh_interval_mins > 0 {
+            subs.push(cosmic::iced::time::every(Duration::from_secs(
+                self.settings.refresh_interval_mins * 60,
+            ))
+            .map(Message::RefreshTick));
+        }
+
+        Subscription::batch(subs)
+    }
+
+    #[allow(clippy::too_many_lines)] // central message dispatch is easiest read as one match
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::NavSelect(id) => {
+                return self.on_nav_select(id);
+            }
+
+            Message::SearchChanged(s) => {
+                self.search = s;
+                return self.reload_catalog();
+            }
+            Message::CategoryChanged(i) => {
+                self.category_index = i;
+                return self.reload_catalog();
+            }
+            Message::CatalogLoaded(Ok(page)) => {
+                self.catalog = page.feeds;
+                self.categories = page.categories;
+                self.catalog_total = page.total;
+                self.catalog_error = None;
+            }
+            Message::CatalogLoaded(Err(e)) => {
+                self.catalog_error = Some(e);
+            }
+            Message::LoadMore => {
+                // Paging handled lazily; bump the visible limit by refetching.
+                // For v1 we reload the full filtered set (bounded at 200).
+                return self.reload_catalog();
+            }
+            Message::SyncCatalog => {
+                if !self.catalog_syncing {
+                    self.catalog_syncing = true;
+                    let path = self.db_path.clone();
+                    return cosmic::task::future(async move {
+                        catalog::sync(&path).await.map_err(|e| e.to_string())
+                    })
+                    .map(|r| cosmic::Action::App(Message::CatalogSyncDone(r)));
+                }
+            }
+            Message::CatalogSyncDone(result) => {
+                self.catalog_syncing = false;
+                match result {
+                    Ok(res) => {
+                        self.settings.catalog_synced = true;
+                        self.settings.save(&self.config);
+                        self.status_message = Some(format!(
+                            "Catalog synced: {} feeds ({} new)",
+                            res.fetched, res.upserted
+                        ));
+                        if !res.errors.is_empty() {
+                            self.catalog_error = Some(res.errors.join("; "));
+                        }
+                    }
+                    Err(e) => self.catalog_error = Some(e),
+                }
+                return self.reload_catalog();
+            }
+            Message::Subscribe(catalog_id, normalized_url) => {
+                let feed = self
+                    .catalog
+                    .iter()
+                    .find(|f| f.normalized_url == normalized_url)
+                    .map(|f| (f.url.clone(), f.title.clone(), f.site_url.clone(), f.category.clone()));
+                if let Some((url, title, site, cat)) = feed
+                    && let Ok(db) = Database::open_at(&self.db_path)
+                {
+                    let _ = db.subscribe(
+                        Some(catalog_id),
+                        &url,
+                        &title,
+                        site.as_deref(),
+                        Some(&cat),
+                    );
+                }
+                return cosmic::task::batch(vec![
+                    self.reload_catalog(),
+                    self.reload_subscriptions(),
+                    // Fetch the new feed's articles immediately.
+                    cosmic::task::message(Message::RefreshNow),
+                ]);
+            }
+            Message::Unsubscribe(normalized_url) => {
+                if let Ok(db) = Database::open_at(&self.db_path) {
+                    let _ = db.unsubscribe(&normalized_url);
+                }
+                return cosmic::task::batch(vec![self.reload_catalog(), self.reload_subscriptions()]);
+            }
+
+            Message::SubscriptionsLoaded(subs) => {
+                self.subscriptions = subs;
+            }
+            Message::SelectFeed(id) => {
+                self.selected_feed = id;
+                return self.reload_articles();
+            }
+            Message::ArticlesLoaded(articles) => {
+                self.articles = articles;
+            }
+            Message::ToggleUnreadOnly(v) => {
+                self.unread_only = v;
+                return self.reload_articles();
+            }
+            Message::MarkAllRead => {
+                if let Ok(db) = Database::open_at(&self.db_path) {
+                    let _ = db.mark_all_read(self.selected_feed);
+                }
+                return cosmic::task::batch(vec![
+                    self.reload_articles(),
+                    self.reload_subscriptions(),
+                ]);
+            }
+
+            Message::OpenArticle(id) => {
+                let path = self.db_path.clone();
+                return cosmic::task::future(async move {
+                    tokio::task::spawn_blocking(move || {
+                        Database::open_at(&path).ok()?.article(id).ok()?
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                })
+                .map(|a| cosmic::Action::App(Message::ArticleLoaded(a)));
+            }
+            Message::ArticleLoaded(article) => {
+                if let Some(article) = article {
+                    // Mark read when opened.
+                    if let Ok(db) = Database::open_at(&self.db_path) {
+                        let _ = db.mark_read(article.id, true);
+                    }
+                    let html = article
+                        .content_html
+                        .clone()
+                        .or_else(|| article.summary.clone())
+                        .unwrap_or_default();
+                    let plain_text = html2text::from_read(html.as_bytes(), 100)
+                        .unwrap_or_else(|_| html.clone());
+                    let md = html2md::parse_html(&html);
+                    let markdown = cosmic::widget::markdown::parse(&md).collect();
+                    self.reader = Some(ReaderState {
+                        article,
+                        markdown,
+                        plain_text,
+                        mode: self.settings.reading_mode,
+                    });
+                    return cosmic::task::batch(vec![
+                        self.reload_articles(),
+                        self.reload_subscriptions(),
+                    ]);
+                }
+            }
+            Message::BackToList => {
+                self.reader = None;
+                return cosmic::task::batch(vec![
+                    self.reload_articles(),
+                    self.reload_subscriptions(),
+                ]);
+            }
+            Message::ToggleRead => {
+                if let Some(reader) = &self.reader {
+                    let id = reader.article.id;
+                    let new = !reader.article.read;
+                    if let Ok(db) = Database::open_at(&self.db_path) {
+                        let _ = db.mark_read(id, new);
+                    }
+                    if let Some(r) = &mut self.reader {
+                        r.article.read = new;
+                    }
+                }
+            }
+            Message::ToggleStar => {
+                if let Some(reader) = &self.reader {
+                    let id = reader.article.id;
+                    let new = !reader.article.starred;
+                    if let Ok(db) = Database::open_at(&self.db_path) {
+                        let _ = db.set_starred(id, new);
+                    }
+                    if let Some(r) = &mut self.reader {
+                        r.article.starred = new;
+                    }
+                }
+            }
+            Message::SetReadingMode(mode) => {
+                self.settings.reading_mode = mode;
+                self.settings.save(&self.config);
+                if let Some(r) = &mut self.reader {
+                    r.mode = mode;
+                }
+            }
+            Message::OpenInBrowser(url) => {
+                if !url.is_empty() {
+                    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                }
+            }
+
+            Message::SetNotifications(v) => {
+                let _ = self
+                    .settings
+                    .set_notifications_enabled(&self.config, v);
+            }
+            Message::SetRefreshInterval(v) => {
+                let _ = self
+                    .settings
+                    .set_refresh_interval_mins(&self.config, v.max(1));
+            }
+            Message::SetReadingTheme(i) => {
+                if let Some(theme) = crate::models::READING_THEMES.get(i).cloned() {
+                    let _ = self.settings.set_reading_theme(&self.config, theme);
+                }
+            }
+            Message::SetCustomColor(which, value) => {
+                let _ = match which {
+                    0 => self
+                        .settings
+                        .set_custom_bg(&self.config, value),
+                    1 => self
+                        .settings
+                        .set_custom_text(&self.config, value),
+                    _ => self
+                        .settings
+                        .set_custom_accent(&self.config, value),
+                };
+            }
+            Message::ConfigUpdated(update) => {
+                self.settings = update;
+            }
+
+            Message::RefreshNow | Message::RefreshTick(_) => {
+                if !self.refreshing {
+                    self.refreshing = true;
+                    self.refresh_status = "Refreshing…".into();
+                    return self.trigger_refresh();
+                }
+            }
+            Message::RefreshDone(result) => {
+                self.refreshing = false;
+                match result {
+                    Ok(o) => {
+                        self.refresh_status = format!(
+                            "{} new articles",
+                            o.new_articles
+                        );
+                    }
+                    Err(e) => {
+                        self.refresh_status = format!("Refresh failed: {e}");
+                    }
+                }
+                return cosmic::task::batch(vec![
+                    self.reload_articles(),
+                    self.reload_subscriptions(),
+                ]);
+            }
+        }
+        cosmic::task::none()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let active = self.nav_model.active();
+        if active == self.nav_discover {
+            self.view_discover()
+        } else if active == self.nav_settings {
+            self.view_settings()
+        } else {
+            self.view_feeds()
+        }
+    }
+}
+
