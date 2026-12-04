@@ -24,7 +24,7 @@ use crate::models::{
     Article, CatalogFeed, ReadingMode, Subscription as FeedSubscription,
 };
 use crate::refresh::RefreshOutcome;
-use crate::{APP_ID, catalog, refresh};
+use crate::{APP_ID, catalog, fetch, refresh};
 
 /// Result of a load of catalog feeds for the discover page.
 #[derive(Clone, Debug)]
@@ -43,6 +43,16 @@ pub enum ListPane {
     Articles,
 }
 
+/// Fetch/extract state for the readability "Web" reading mode — the page
+/// is pulled on demand the first time the mode is activated.
+#[derive(Debug)]
+pub enum WebFetch {
+    NotStarted,
+    Loading,
+    Ready(Vec<cosmic::widget::markdown::Item>),
+    Failed(String),
+}
+
 #[derive(Debug)]
 pub struct ReaderState {
     pub article: Article,
@@ -55,6 +65,7 @@ pub struct ReaderState {
     /// Unprocessed feed content for raw mode (`content_html`, else summary).
     pub raw_source: String,
     pub mode: ReadingMode,
+    pub web: WebFetch,
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +104,7 @@ pub enum Message {
     // Reader
     OpenArticle(i64),
     ArticleLoaded(Option<Article>),
+    WebLoaded(Result<String, String>),
     BackToList,
     ToggleRead,
     ToggleStar,
@@ -402,6 +414,46 @@ impl App {
         }
     }
 
+    /// Fetch + readability-extract the article's webpage for Web mode.
+    /// No-op unless the reader is in Web mode and hasn't loaded the page yet.
+    fn ensure_web_fetch(&mut self) -> Task<Message> {
+        let Some(r) = &mut self.reader else {
+            return cosmic::task::none();
+        };
+        if r.mode != ReadingMode::Web
+            || matches!(r.web, WebFetch::Loading | WebFetch::Ready(_))
+        {
+            return cosmic::task::none();
+        }
+        if r.article.url.is_empty() {
+            r.web = WebFetch::Failed("Article has no URL to fetch.".into());
+            return cosmic::task::none();
+        }
+        r.web = WebFetch::Loading;
+        let url = r.article.url.clone();
+        cosmic::task::future(async move {
+            let res = async {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(30))
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()?;
+                fetch::fetch_page(&client, &url).await
+            }
+            .await
+            .map_err(|e| e.to_string());
+            match res {
+                Err(e) => Err(e),
+                Ok(html) => tokio::task::spawn_blocking(move || {
+                    fetch::extract_article_markdown(&html, &url)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string())),
+            }
+        })
+        .map(|r| cosmic::Action::App(Message::WebLoaded(r)))
+    }
+
     /// Space/Shift+Space: page-scroll the article body in the reader.
     fn scroll_reader(&mut self, dy: f32) -> Task<Message> {
         if self.reader.is_none() {
@@ -473,6 +525,14 @@ impl App {
                 } else {
                     cosmic::task::none()
                 }
+            }
+            // 'v': one-time web view — switches reader mode without
+            // touching the persisted default.
+            A::WebView => {
+                if let Some(r) = &mut self.reader {
+                    r.mode = ReadingMode::Web;
+                }
+                self.ensure_web_fetch()
             }
         }
     }
@@ -893,11 +953,23 @@ impl cosmic::Application for App {
                         plain_text,
                         raw_source: html,
                         mode: self.settings.reading_mode,
+                        web: WebFetch::NotStarted,
                     });
                     return cosmic::task::batch(vec![
                         self.reload_articles(),
                         self.reload_subscriptions(),
+                        self.ensure_web_fetch(),
                     ]);
+                }
+            }
+            Message::WebLoaded(res) => {
+                if let Some(r) = &mut self.reader {
+                    r.web = match res {
+                        Ok(md) => WebFetch::Ready(
+                            cosmic::widget::markdown::parse(&md).collect(),
+                        ),
+                        Err(e) => WebFetch::Failed(e),
+                    };
                 }
             }
             Message::BackToList => {
@@ -934,6 +1006,7 @@ impl cosmic::Application for App {
                 if let Some(r) = &mut self.reader {
                     r.mode = mode;
                 }
+                return self.ensure_web_fetch();
             }
             Message::OpenInBrowser(url) => {
                 if !url.is_empty() {

@@ -29,6 +29,7 @@ pub enum Action {
     TogglePin,
     ToggleRead,
     OpenInBrowser,
+    WebView,
     ScrollDown,
     ScrollUp,
 }
@@ -47,6 +48,7 @@ impl Action {
         Self::TogglePin,
         Self::ToggleRead,
         Self::OpenInBrowser,
+        Self::WebView,
         Self::ScrollDown,
         Self::ScrollUp,
     ];
@@ -67,6 +69,7 @@ impl Action {
             Self::TogglePin => "article.toggle_pin",
             Self::ToggleRead => "article.toggle_read",
             Self::OpenInBrowser => "article.open_in_browser",
+            Self::WebView => "article.web_view",
             Self::ScrollDown => "article.scroll_down",
             Self::ScrollUp => "article.scroll_up",
         }
@@ -87,6 +90,7 @@ impl Action {
             Self::TogglePin => "Pin / unpin article",
             Self::ToggleRead => "Toggle read / unread",
             Self::OpenInBrowser => "Open article in browser",
+            Self::WebView => "Web view (one-time, readability)",
             Self::ScrollDown => "Scroll down in article",
             Self::ScrollUp => "Scroll up in article",
         }
@@ -131,6 +135,7 @@ pub fn defaults() -> Vec<(Action, KeyBind)> {
         (Action::TogglePin, plain(Key::Character("p".into()))),
         (Action::ToggleRead, plain(Key::Character("u".into()))),
         (Action::OpenInBrowser, plain(Key::Character("o".into()))),
+        (Action::WebView, plain(Key::Character("v".into()))),
         // Page-style scrolling — browser conventions.
         (Action::ScrollDown, plain(Key::Character(" ".into()))),
         (

@@ -70,6 +70,8 @@ pub enum ReadingMode {
     Rich,
     Text,
     Raw,
+    /// Fetch the article's webpage and extract it with readability.
+    Web,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

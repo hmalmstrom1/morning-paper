@@ -5,11 +5,11 @@ use cosmic::Element;
 use cosmic::iced::{self, Alignment, Length};
 use cosmic::widget::{self, button, container, dropdown, markdown, text};
 
-use super::{App, Message};
+use super::{App, Message, WebFetch};
 use crate::models::{READING_THEMES, ReadingMode};
 use crate::themes;
 
-const MODE_NAMES: &[&str] = &["Rich", "Text", "Raw"];
+const MODE_NAMES: &[&str] = &["Rich", "Text", "Raw", "Web"];
 
 impl App {
     #[allow(clippy::too_many_lines)] // view fns grow with widget count
@@ -26,6 +26,7 @@ impl App {
             ReadingMode::Rich => 0,
             ReadingMode::Text => 1,
             ReadingMode::Raw => 2,
+            ReadingMode::Web => 3,
         };
 
         let theme_names: Vec<String> = READING_THEMES.iter().map(ToString::to_string).collect();
@@ -44,6 +45,7 @@ impl App {
                     Message::SetReadingMode(match i {
                         1 => ReadingMode::Text,
                         2 => ReadingMode::Raw,
+                        3 => ReadingMode::Web,
                         _ => ReadingMode::Rich,
                     })
                 },
@@ -111,25 +113,34 @@ impl App {
             .id(self.reader_scroll_id.clone())
             .into(),
             ReadingMode::Rich => {
-                let style = markdown::Style {
-                    font: iced::Font::DEFAULT,
-                    inline_code_highlight: markdown::Highlight {
-                        background: palette.surface.into(),
-                        border: iced::border::rounded(4),
-                    },
-                    inline_code_padding: iced::padding::left(1).right(1),
-                    inline_code_color: palette.text,
-                    inline_code_font: iced::Font::MONOSPACE,
-                    code_block_font: iced::Font::MONOSPACE,
-                    link_color: palette.accent,
-                };
-                let settings = markdown::Settings::with_text_size(17.0, style);
-                // markdown::view emits Uri (String) messages for links.
-                let view: Element<'_, String> = markdown::view(&reader.markdown, settings);
-                widget::scrollable(view.map(Message::OpenInBrowser))
-                    .id(self.reader_scroll_id.clone())
-                    .into()
+                md_element(&reader.markdown, self.reader_scroll_id.clone(), palette)
             }
+            ReadingMode::Web => match &reader.web {
+                WebFetch::Ready(items) => {
+                    md_element(items, self.reader_scroll_id.clone(), palette)
+                }
+                WebFetch::Failed(err) => container(
+                    widget::column::with_capacity(2)
+                        .push(
+                            text::body(format!("Couldn't extract the article: {err}"))
+                                .class(palette.text),
+                        )
+                        .push(
+                            text::caption(
+                                "Press 'o' to open the article in your browser instead.",
+                            )
+                            .class(palette.muted),
+                        )
+                        .spacing(spacing.space_s),
+                )
+                .center(Length::Fill)
+                .into(),
+                WebFetch::NotStarted | WebFetch::Loading => container(
+                    text::body("Fetching article from the web…").class(palette.muted),
+                )
+                .center(Length::Fill)
+                .into(),
+            },
         };
 
         let article = container(
@@ -159,4 +170,30 @@ impl App {
                 .height(Length::Fill),
         )
     }
+}
+
+/// Shared markdown body for the Rich and Web reading modes.
+fn md_element<'a>(
+    items: &'a [markdown::Item],
+    scroll_id: cosmic::iced::core::widget::Id,
+    palette: themes::ReadingPalette,
+) -> Element<'a, Message> {
+    let style = markdown::Style {
+        font: iced::Font::DEFAULT,
+        inline_code_highlight: markdown::Highlight {
+            background: palette.surface.into(),
+            border: iced::border::rounded(4),
+        },
+        inline_code_padding: iced::padding::left(1).right(1),
+        inline_code_color: palette.text,
+        inline_code_font: iced::Font::MONOSPACE,
+        code_block_font: iced::Font::MONOSPACE,
+        link_color: palette.accent,
+    };
+    let settings = markdown::Settings::with_text_size(17.0, style);
+    // markdown::view emits Uri (String) messages for links.
+    let view: Element<'a, String> = markdown::view(items, settings);
+    widget::scrollable(view.map(Message::OpenInBrowser))
+        .id(scroll_id)
+        .into()
 }

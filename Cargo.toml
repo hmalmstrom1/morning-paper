@@ -28,6 +28,7 @@ jiff = "0.2"
 notify-rust = { version = "4", default-features = false, features = ["d"] }
 opml = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
+readabilityrs = "=0.1.4"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls",
