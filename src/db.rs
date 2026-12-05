@@ -330,6 +330,18 @@ impl Database {
             .query_row("SELECT COUNT(*) FROM catalog_feeds", [], |r| r.get(0))?)
     }
 
+    /// Id of the catalog feed with this normalized URL, if present.
+    pub fn catalog_id_by_url(&self, normalized_url: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM catalog_feeds WHERE normalized_url = ?",
+                [normalized_url],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     // ---- subscriptions ------------------------------------------------------
 
     pub fn subscribe(&self, catalog_id: Option<i64>, url: &str, title: &str, site_url: Option<&str>, category: Option<&str>) -> Result<i64> {

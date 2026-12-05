@@ -67,6 +67,14 @@ pub enum ListPane {
     Articles,
 }
 
+/// State of the Discover page's manual "add feed by URL" flow.
+#[derive(Debug)]
+pub enum ManualAdd {
+    Idle,
+    Adding,
+    Failed(String),
+}
+
 /// Fetch/extract state for the readability "Web" reading mode — the page
 /// is pulled on demand the first time the mode is activated.
 #[derive(Debug)]
@@ -109,6 +117,12 @@ pub enum Message {
     LoadMore,
     Subscribe(i64, String),
     Unsubscribe(String),
+    // Manual feed add (Discover page)
+    ManualFeedUrlChanged(String),
+    AddManualFeed,
+    /// (submitted URL, outcome): the URL rides along so the input is only
+    /// cleared when the user hasn't already started typing the next one.
+    ManualFeedAdded(std::result::Result<(String, String), String>),
     // Feeds page
     SubscriptionsLoaded(Vec<FeedSubscription>),
     SelectFeed(Option<i64>),
@@ -176,6 +190,10 @@ pub struct App {
     catalog_total: i64,
     catalog_syncing: bool,
     catalog_error: Option<String>,
+
+    // manual feed add
+    manual_feed_url: String,
+    manual_add: ManualAdd,
 
     // feeds
     subscriptions: Vec<FeedSubscription>,
@@ -711,6 +729,8 @@ impl cosmic::Application for App {
             catalog_total: 0,
             catalog_syncing: false,
             catalog_error: None,
+            manual_feed_url: String::new(),
+            manual_add: ManualAdd::Idle,
             subscriptions: Vec::new(),
             selected_feed: None,
             articles: Vec::new(),
@@ -935,6 +955,58 @@ impl cosmic::Application for App {
                     let _ = db.unsubscribe(&normalized_url);
                 }
                 return cosmic::task::batch(vec![self.reload_catalog(), self.reload_subscriptions()]);
+            }
+            Message::ManualFeedUrlChanged(s) => {
+                self.manual_feed_url = s;
+                if matches!(self.manual_add, ManualAdd::Failed(_)) {
+                    self.manual_add = ManualAdd::Idle;
+                }
+            }
+            Message::AddManualFeed => {
+                let url = self.manual_feed_url.trim().to_string();
+                if url.is_empty() || matches!(self.manual_add, ManualAdd::Adding) {
+                    return cosmic::task::none();
+                }
+                if crate::normalize::normalize_url(&url).is_none() {
+                    self.manual_add = ManualAdd::Failed("Enter a valid http(s) URL.".into());
+                    return cosmic::task::none();
+                }
+                self.manual_add = ManualAdd::Adding;
+                let path = self.db_path.clone();
+                return cosmic::task::future(async move {
+                    let outcome = refresh::add_feed(&path, &url)
+                        .await
+                        .map(|r| {
+                            if r.already_subscribed {
+                                "Already subscribed to that feed.".to_string()
+                            } else {
+                                format!(
+                                    "Subscribed to '{}' — {} new articles.",
+                                    r.title, r.new_articles
+                                )
+                            }
+                        })
+                        .map_err(|e| e.to_string());
+                    outcome.map(|msg| (url, msg))
+                })
+                .map(|r| cosmic::Action::App(Message::ManualFeedAdded(r)));
+            }
+            Message::ManualFeedAdded(result) => {
+                match result {
+                    Ok((url, msg)) => {
+                        self.manual_add = ManualAdd::Idle;
+                        if self.manual_feed_url.trim() == url {
+                            self.manual_feed_url.clear();
+                        }
+                        self.status_message = Some(msg);
+                        return cosmic::task::batch(vec![
+                            self.reload_catalog(),
+                            self.reload_subscriptions(),
+                            self.reload_articles(),
+                        ]);
+                    }
+                    Err(e) => self.manual_add = ManualAdd::Failed(e),
+                }
             }
 
             Message::SubscriptionsLoaded(subs) => {

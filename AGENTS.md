@@ -15,8 +15,11 @@ database.
 - `src/db.rs` — rusqlite layer (WAL, migrations via `meta.schema_version`)
 - `src/catalog/` — crawlers: `awesome_rss` (GitHub tree API + OPML),
   `infobubble` (YAML catalog), `all_about_rss` (best-effort markdown scrape)
-- `src/fetch.rs` — conditional GET (ETag/If-Modified-Since) + feed-rs parsing
-- `src/refresh.rs` — background refresh loop over enabled subscriptions
+- `src/fetch.rs` — conditional GET (ETag/If-Modified-Since) + feed-rs parsing;
+  `discover_feed_url` scans page HTML for `<link>` feed advertisements
+- `src/refresh.rs` — background refresh loop over enabled subscriptions;
+  `add_feed` is the manual subscribe path (fetch → link-discovery fallback →
+  upsert a `manual`-source catalog row → subscribe → insert articles)
 - `src/config.rs` — `Settings` persisted via `CosmicConfigEntry` derive
 - `src/themes.rs` — reader-pane palettes (Light/Dark/Sepia/Newspaper/Book/
   Slate/System/Custom); `unreadable_literal` allowed for `0xRRGGBB` constants

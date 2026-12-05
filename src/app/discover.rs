@@ -5,7 +5,7 @@ use cosmic::Element;
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, container, dropdown, text, text_input};
 
-use super::{App, Message};
+use super::{App, ManualAdd, Message};
 use crate::models::CatalogFeed;
 
 impl App {
@@ -68,13 +68,22 @@ impl App {
             );
         }
 
+        if let Some(msg) = &self.status_message {
+            list = list.push(
+                container(text::body(msg.clone()))
+                    .padding(spacing.space_s)
+                    .width(Length::Fill),
+            );
+        }
+
         if self.catalog.is_empty() && !self.catalog_syncing {
             list = list.push(
                 container(
                     widget::column::with_capacity(8)
                         .push(text::title3("No feeds discovered yet"))
                         .push(text::body(
-                            "Run a catalog sync to fetch feed lists from the public catalogs.",
+                            "Run a catalog sync to fetch feed lists from the public catalogs — \
+                             or paste a feed URL above.",
                         ))
                         .push(
                             button::suggested("Sync catalog now").on_press(Message::SyncCatalog),
@@ -92,6 +101,7 @@ impl App {
 
         let content = widget::column::with_capacity(8)
             .push(toolbar)
+            .push(self.view_manual_add())
             .push(widget::scrollable(list))
             .spacing(spacing.space_m)
             .padding(spacing.space_s)
@@ -99,6 +109,46 @@ impl App {
             .height(Length::Fill);
 
         Element::from(content)
+    }
+
+    /// The "paste a feed URL" row: text input, Add button, inline error.
+    /// Enter in the input also submits.
+    fn view_manual_add(&self) -> Element<'_, Message> {
+        let spacing = cosmic::theme::spacing();
+
+        let url_input = text_input(
+            "Paste a feed or site URL to subscribe…",
+            &self.manual_feed_url,
+        )
+        .on_input(Message::ManualFeedUrlChanged)
+        .on_submit(|_| Message::AddManualFeed)
+        .width(Length::Fill);
+
+        let mut add_button = button::standard("Adding…");
+        if !matches!(self.manual_add, ManualAdd::Adding) {
+            add_button = button::standard("Add feed");
+            if !self.manual_feed_url.trim().is_empty() {
+                add_button = add_button.on_press(Message::AddManualFeed);
+            }
+        }
+
+        let mut row = widget::column::with_capacity(2)
+            .push(
+                widget::row::with_capacity(2)
+                    .push(url_input)
+                    .push(add_button)
+                    .spacing(spacing.space_s)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+            )
+            .spacing(spacing.space_xxs)
+            .width(Length::Fill);
+
+        if let ManualAdd::Failed(err) = &self.manual_add {
+            row = row.push(text::caption(format!("Could not add feed: {err}")));
+        }
+
+        row.into()
     }
 }
 

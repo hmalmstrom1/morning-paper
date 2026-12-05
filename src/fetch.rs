@@ -122,6 +122,45 @@ pub async fn fetch_image(
     Ok(bytes.to_vec())
 }
 
+/// Feed MIME types advertised in `<link rel="alternate">` tags.
+const FEED_LINK_TYPES: &[&str] = &[
+    "application/rss+xml",
+    "application/atom+xml",
+    "application/feed+json",
+];
+
+/// Scan page HTML for a `<link>` feed advertisement and return the feed URL
+/// resolved against `base`. Best-effort: matches tags whose `type` attribute
+/// carries an RSS/Atom/JSON-feed MIME type.
+#[must_use]
+pub fn discover_feed_url(html: &str, base: &str) -> Option<String> {
+    static HREF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>/]+))"#)
+            .expect("href regex")
+    });
+    let lower = html.to_lowercase();
+    let base_url = url::Url::parse(base).ok()?;
+    let mut start = 0;
+    while let Some(pos) = lower[start..].find("<link") {
+        let tag_start = start + pos;
+        let Some(end) = lower[tag_start..].find('>').map(|e| tag_start + e) else {
+            break;
+        };
+        if FEED_LINK_TYPES
+            .iter()
+            .any(|t| lower[tag_start..=end].contains(t))
+            && let Some(caps) = HREF.captures(&html[tag_start..=end])
+            && let Some(m) = (1..=3).find_map(|i| caps.get(i))
+            && let Ok(abs) = base_url.join(m.as_str())
+            && matches!(abs.scheme(), "http" | "https")
+        {
+            return Some(abs.to_string());
+        }
+        start = end + 1;
+    }
+    None
+}
+
 /// Extract the readable article body from page HTML as markdown, using the
 /// readabilityrs port of Mozilla's Readability (with its own markdown
 /// standardization pass enabled).
@@ -268,6 +307,33 @@ mod tests {
         <p>A second paragraph to make it heavier.</p>
         </article>
         <footer>Copyright whatever</footer></body></html>"#;
+
+    #[test]
+    fn discovers_feed_link() {
+        let html = r#"<html><head>
+            <link rel="stylesheet" href="/style.css">
+            <link rel="alternate" type="application/rss+xml" title="RSS" href="/feed.xml">
+            </head><body></body></html>"#;
+        assert_eq!(
+            discover_feed_url(html, "https://example.com/blog/").as_deref(),
+            Some("https://example.com/feed.xml")
+        );
+    }
+
+    #[test]
+    fn discovers_atom_and_absolute_href() {
+        let html = r"<link type='application/atom+xml' href='https://feeds.example.com/atom'>";
+        assert_eq!(
+            discover_feed_url(html, "https://example.com/").as_deref(),
+            Some("https://feeds.example.com/atom")
+        );
+    }
+
+    #[test]
+    fn no_feed_link_returns_none() {
+        let html = r#"<html><head><link rel="icon" href="/favicon.ico"></head></html>"#;
+        assert!(discover_feed_url(html, "https://example.com/").is_none());
+    }
 
     #[test]
     fn readability_extracts_markdown() {

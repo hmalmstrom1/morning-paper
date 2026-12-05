@@ -4,6 +4,7 @@
 use morning_paper::catalog;
 use morning_paper::db::Database;
 use morning_paper::fetch::{self, FetchOutcome};
+use morning_paper::refresh;
 
 fn temp_db(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join("morning-paper-live");
@@ -53,4 +54,43 @@ async fn fetches_real_feed() {
         parsed.articles.len()
     );
     assert!(!parsed.articles.is_empty(), "feed parsed but had no articles");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "hits the real network"]
+async fn adds_feed_by_url() {
+    let path = temp_db("add");
+    let _ = std::fs::remove_file(&path);
+
+    // Direct feed URL.
+    let res = refresh::add_feed(&path, "https://blog.rust-lang.org/feed.xml")
+        .await
+        .expect("add_feed failed");
+    assert!(!res.already_subscribed);
+    assert!(res.new_articles > 0, "no articles inserted");
+
+    // Second add of the same feed is a no-op.
+    let res = refresh::add_feed(&path, "https://blog.rust-lang.org/feed.xml")
+        .await
+        .unwrap();
+    assert!(res.already_subscribed);
+
+    // A site URL that discovers to the already-subscribed feed dedupes too.
+    let res = refresh::add_feed(&path, "https://blog.rust-lang.org/")
+        .await
+        .unwrap();
+    assert!(res.already_subscribed, "site URL should resolve to the same feed");
+
+    // Site URL — resolved through the page's <link> feed advertisement
+    // (relative href joined against the page URL).
+    let res = refresh::add_feed(&path, "https://xkcd.com/")
+        .await
+        .expect("site discovery failed");
+    assert!(!res.already_subscribed, "site URL should resolve to a new feed");
+
+    let db = Database::open_at(&path).unwrap();
+    let subs = db.subscriptions(true).unwrap();
+    assert_eq!(subs.len(), 2);
+    eprintln!("subs: {:?}", subs.iter().map(|s| &s.url).collect::<Vec<_>>());
+    assert!(db.unread_count().unwrap() > 0);
 }
