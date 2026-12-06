@@ -1,6 +1,8 @@
 //! Panel applet: unread badge in the COSMIC panel, headline popup, periodic
 //! background refresh, and optional desktop notifications.
 
+use std::borrow::Cow;
+
 use cosmic::app::{Core, Task};
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::core::window;
@@ -160,25 +162,29 @@ impl cosmic::Application for Applet {
     fn view(&self) -> Element<'_, Message> {
         let have_popup = self.popup;
         let unread = self.data.unread;
+        let suggested = self.core.applet.suggested_size(true);
 
-        let content = widget::row::with_capacity(2)
-            .push(
-                widget::icon::from_name("feed-symbolic")
-                    .symbolic(true)
-                    .icon(),
-            )
-            .push_maybe((unread > 0).then(|| {
-                container(text::caption(unread.to_string()))
-                    .padding([1, 5])
-                    .class(cosmic::theme::Container::Primary)
-            }))
-            .spacing(4)
-            .align_y(Alignment::Center);
+        let icon = widget::icon(
+            widget::icon::from_name("com.github.heathm.MorningPaper-symbolic")
+                .fallback(Some(widget::icon::IconFallback::Names(vec![
+                    Cow::Borrowed("application-rss+xml-symbolic"),
+                    Cow::Borrowed("feed-subscribe"),
+                    Cow::Borrowed("application-rss+xml"),
+                ])))
+                .handle(),
+        )
+        .class(cosmic::theme::Svg::custom(|theme| {
+            cosmic::iced::widget::svg::Style {
+                color: Some(theme.cosmic().background(theme.transparent).on.into()),
+            }
+        }))
+        .width(Length::Fixed(f32::from(suggested.0)))
+        .height(Length::Fixed(f32::from(suggested.1)));
 
         let btn = self
             .core
             .applet
-            .button_from_element(content, true)
+            .button_from_element(icon, true)
             .on_press_with_rectangle(move |offset, bounds| {
                 if let Some(id) = have_popup {
                     Message::Surface(destroy_popup(id))
@@ -211,13 +217,38 @@ impl cosmic::Application for Applet {
                 }
             });
 
-        Element::from(self.core.applet.applet_tooltip::<Message>(
-            btn,
+        let content: Element<'_, Message> = if unread > 0 {
+            let badge_text = if unread > 99 {
+                String::from("99+")
+            } else {
+                unread.to_string()
+            };
+            cosmic::iced::widget::stack![
+                Element::from(btn),
+                container(
+                    container(text::caption(badge_text))
+                        .padding([0, 4])
+                        .class(cosmic::theme::Container::Primary)
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::End)
+            ]
+            .into()
+        } else {
+            btn.into()
+        };
+
+        let with_tooltip = self.core.applet.applet_tooltip::<Message>(
+            content,
             "Morning Paper",
             self.popup.is_some(),
             Message::Surface,
             None,
-        ))
+        );
+
+        Element::from(self.core.applet.autosize_window(with_tooltip))
     }
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {

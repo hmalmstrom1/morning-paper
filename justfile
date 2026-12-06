@@ -19,6 +19,7 @@ status-bin-dst := base-dir / 'bin' / 'morning-paper-status'
 desktop-dst := base-dir / 'share' / 'applications' / desktop
 applet-desktop-dst := base-dir / 'share' / 'applications' / applet_desktop
 icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / appid + '.svg'
+symbolic-icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / appid + '-symbolic.svg'
 
 # Default recipe: release build
 default: build-release
@@ -68,10 +69,11 @@ install:
     install -Dm0644 resources/{{applet_desktop}} {{applet-desktop-dst}}
     install -Dm0644 resources/{{appdata}} {{appdata-dst}}
     install -Dm0644 resources/icon.svg {{icon-dst}}
+    install -Dm0644 resources/icon-symbolic.svg {{symbolic-icon-dst}}
 
 # Uninstalls installed files
 uninstall:
-    rm {{bin-dst}} {{applet-bin-dst}} {{status-bin-dst}} {{desktop-dst}} {{applet-desktop-dst}} {{appdata-dst}} {{icon-dst}}
+    rm {{bin-dst}} {{applet-bin-dst}} {{status-bin-dst}} {{desktop-dst}} {{applet-desktop-dst}} {{appdata-dst}} {{icon-dst}} {{symbolic-icon-dst}}
 
 # Installs the KDE Plasma 6 widget (user-local; requires `morning-paper-status` on PATH)
 install-kde-applet:

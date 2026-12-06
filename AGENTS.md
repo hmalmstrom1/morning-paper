@@ -59,6 +59,15 @@ database.
 - `cosmic::widget::markdown` needs the `markdown` cargo feature.
 - Config watching uses `cosmic_config::config_subscription`; the
   `CosmicConfigEntry` trait must be imported to call `Settings::VERSION`.
+- Applet panel view: icon must be built via `widget::icon(handle)` +
+  `.width/.height` (suggested_size) + `theme::Svg::custom` tint, and the
+  whole view wrapped in `core.applet.autosize_window` or the panel
+  allocates a too-wide surface. The unread badge overlays the *button*
+  (`stack![button, chip]`) — an `Svg` as a `stack!` base layer inside the
+  button does not render.
+- `just install` goes to `/usr` but `~/.local/bin` may shadow it on PATH —
+  the panel respawns `Exec=morning-paper-applet`, so a stale `~/.local`
+  install wins. Keep installs in one place.
 - App DB: `~/.local/share/morning-paper/morning-paper.db` (shared with applet).
 - Outside COSMIC, `cosmic_config::dbus` watcher errors are expected noise.
 - infobubble catalog (~108k feeds) dominates the catalog; all-about-rss
