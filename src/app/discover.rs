@@ -16,7 +16,7 @@ impl App {
         let search = text_input("Search feeds by title or URL…", &self.search)
             .id(self.search_input_id.clone())
             .on_input(Message::SearchChanged)
-            .width(Length::Fixed(320.0));
+            .width(Length::Fill);
 
         let mut region_names: Vec<String> = Vec::with_capacity(self.regions.len() + 1);
         region_names.push("All regions".into());
@@ -47,15 +47,23 @@ impl App {
             sync_button = button::text("Re-sync catalog").on_press(Message::SyncCatalog);
         }
 
-        let toolbar = widget::row::with_capacity(5)
-            .push(search)
-            .push(region)
-            .push(category)
-            .push(widget::space::horizontal())
-            .push(sync_button)
-            .spacing(spacing.space_s)
-            .align_y(Alignment::Center)
-            .width(Length::Fill);
+        // flex_row wraps controls onto a second line on narrow windows;
+        // the Fill-width items (search field, sync-button container) share
+        // whatever space is left on each line.
+        let toolbar = widget::flex_row(vec![
+            search.into(),
+            region.into(),
+            category.into(),
+            container(sync_button)
+                .align_x(cosmic::iced::alignment::Horizontal::Right)
+                .width(Length::Fill)
+                .into(),
+        ])
+        .min_item_width(280.0)
+        .width(Length::Fill)
+        .row_spacing(spacing.space_s)
+        .column_spacing(spacing.space_s)
+        .align_items(Alignment::Center);
 
         // --- feed list ---------------------------------------------------
         let mut list = widget::column::with_capacity(8).spacing(spacing.space_xs);

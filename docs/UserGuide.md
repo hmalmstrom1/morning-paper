@@ -51,6 +51,8 @@ Two panes: subscriptions on the left, articles on the right.
 - **Unread only** toggle — show only unread articles in the list.
 - **Refresh** — fetch new articles from all enabled feeds immediately.
 - **Mark all read** — mark every article in the current view as read.
+- **Trash icon** — shown when a feed is selected; asks for confirmation,
+  then unsubscribes and removes the feed's articles.
 - The status text next to Refresh reports how many new articles the last
   fetch found.
 - Click an article to open it in the reader. The **star** on a row pins the
