@@ -117,6 +117,11 @@ pub enum Message {
     LoadMore,
     Subscribe(i64, String),
     Unsubscribe(String),
+    /// Feeds page: trash icon on the article list — open the confirm dialog
+    /// for unsubscribing from the selected subscription.
+    AskUnsubscribe(i64),
+    ConfirmUnsubscribe,
+    CancelUnsubscribe,
     // Manual feed add (Discover page)
     ManualFeedUrlChanged(String),
     AddManualFeed,
@@ -198,6 +203,8 @@ pub struct App {
     // feeds
     subscriptions: Vec<FeedSubscription>,
     selected_feed: Option<i64>,
+    /// Subscription awaiting the unsubscribe confirmation dialog.
+    confirm_unsub: Option<i64>,
     articles: Vec<Article>,
     unread_only: bool,
     // pins
@@ -733,6 +740,7 @@ impl cosmic::Application for App {
             manual_add: ManualAdd::Idle,
             subscriptions: Vec::new(),
             selected_feed: None,
+            confirm_unsub: None,
             articles: Vec::new(),
             unread_only: true,
             pins: Vec::new(),
@@ -816,6 +824,10 @@ impl cosmic::Application for App {
     /// Escape (via `cosmic::keyboard_nav`): cancel a rebind capture, or go
     /// back from the reader to the article list.
     fn on_escape(&mut self) -> Task<Message> {
+        if self.confirm_unsub.is_some() {
+            self.confirm_unsub = None;
+            return cosmic::task::none();
+        }
         if self.capturing.is_some() {
             self.capturing = None;
             return cosmic::task::none();
@@ -860,6 +872,33 @@ impl cosmic::Application for App {
         }
 
         Subscription::batch(subs)
+    }
+
+    /// Centered confirmation dialog shown while `confirm_unsub` is set.
+    fn dialog(&self) -> Option<Element<'_, Self::Message>> {
+        let id = self.confirm_unsub?;
+        let title = self
+            .subscriptions
+            .iter()
+            .find(|s| s.id == id)
+            .map_or_else(|| "this feed".to_string(), |s| s.title.clone());
+        Some(
+            cosmic::widget::dialog()
+                .title("Unsubscribe")
+                .icon(cosmic::widget::icon::from_name("edit-delete-symbolic").size(48))
+                .body(format!(
+                    "Are you sure you want to unsubscribe from '{title}'? Its articles will be removed."
+                ))
+                .primary_action(
+                    cosmic::widget::button::destructive("Unsubscribe")
+                        .on_press(Message::ConfirmUnsubscribe),
+                )
+                .secondary_action(
+                    cosmic::widget::button::standard("Cancel")
+                        .on_press(Message::CancelUnsubscribe),
+                )
+                .into(),
+        )
     }
 
     #[allow(clippy::too_many_lines)] // central message dispatch is easiest read as one match
@@ -955,6 +994,37 @@ impl cosmic::Application for App {
                     let _ = db.unsubscribe(&normalized_url);
                 }
                 return cosmic::task::batch(vec![self.reload_catalog(), self.reload_subscriptions()]);
+            }
+            Message::AskUnsubscribe(id) => {
+                self.confirm_unsub = Some(id);
+            }
+            Message::ConfirmUnsubscribe => {
+                let Some(id) = self.confirm_unsub.take() else {
+                    return cosmic::task::none();
+                };
+                if let Ok(db) = Database::open_at(&self.db_path) {
+                    let _ = db.unsubscribe_id(id);
+                }
+                if self.selected_feed == Some(id) {
+                    self.selected_feed = None;
+                }
+                // Deleting the subscription cascade-deletes its articles —
+                // drop the reader if it's showing one.
+                if self
+                    .reader
+                    .as_ref()
+                    .is_some_and(|r| r.article.feed_id == id)
+                {
+                    self.reader = None;
+                }
+                return cosmic::task::batch(vec![
+                    self.reload_catalog(),
+                    self.reload_subscriptions(),
+                    self.reload_articles(),
+                ]);
+            }
+            Message::CancelUnsubscribe => {
+                self.confirm_unsub = None;
             }
             Message::ManualFeedUrlChanged(s) => {
                 self.manual_feed_url = s;

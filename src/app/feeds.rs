@@ -58,7 +58,7 @@ impl App {
             }
         }
 
-        let toolbar = widget::row::with_capacity(4)
+        let mut toolbar = widget::row::with_capacity(5)
             .push(
                 widget::row::with_capacity(4)
                     .push(text::body("Unread only"))
@@ -72,7 +72,17 @@ impl App {
                 button::standard("Refresh")
                     .on_press(Message::RefreshNow),
             )
-            .push(button::text("Mark all read").on_press(Message::MarkAllRead))
+            .push(button::text("Mark all read").on_press(Message::MarkAllRead));
+
+        // Unsubscribe applies to the selected feed; "All articles" has none.
+        if let Some(feed_id) = self.selected_feed {
+            toolbar = toolbar.push(
+                button::icon(widget::icon::from_name("edit-delete-symbolic").handle())
+                    .on_press(Message::AskUnsubscribe(feed_id)),
+            );
+        }
+
+        let toolbar = toolbar
             .spacing(spacing.space_s)
             .align_y(Alignment::Center)
             .width(Length::Fill);
