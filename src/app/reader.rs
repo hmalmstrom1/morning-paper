@@ -104,6 +104,7 @@ impl App {
                 text::body(reader.plain_text.clone()).class(palette.text),
             )
             .id(self.reader_scroll_id.clone())
+            .spacing(spacing.space_s)
             .into(),
             ReadingMode::Raw => widget::scrollable(
                 text::body(reader.raw_source.clone())
@@ -111,6 +112,7 @@ impl App {
                     .class(palette.text),
             )
             .id(self.reader_scroll_id.clone())
+            .spacing(spacing.space_s)
             .into(),
             ReadingMode::Rich => md_element(
                 &reader.markdown,
@@ -203,6 +205,7 @@ fn md_element<'a>(
         markdown::view_with(items, settings, &MdViewer { images });
     widget::scrollable(view.map(Message::OpenInBrowser))
         .id(scroll_id)
+        .spacing(cosmic::theme::spacing().space_s)
         .into()
 }
 
